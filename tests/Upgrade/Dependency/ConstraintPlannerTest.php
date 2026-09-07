@@ -87,6 +87,105 @@ final class ConstraintPlannerTest extends TestCase
         self::assertNull($decision->proposed);
     }
 
+    public function test_spatie_shaped_library_manifest_plans_first_party_illuminate_components(): void
+    {
+        $manifest = [
+            'type' => 'library',
+            'require' => [
+                'illuminate/auth' => '^12.0',
+                'illuminate/container' => '^12.0',
+                'illuminate/contracts' => '^12.0',
+                'illuminate/database' => '^12.0',
+            ],
+        ];
+
+        $decisions = $this->byName($this->planner->planAll(13, $manifest, []));
+
+        foreach (['illuminate/auth', 'illuminate/container', 'illuminate/contracts', 'illuminate/database'] as $package) {
+            self::assertArrayHasKey($package, $decisions);
+            self::assertSame(DependencyDecision::ACTION_BUMP, $decisions[$package]->action);
+            self::assertSame('^12.0 || ^13.0', $decisions[$package]->proposed);
+        }
+    }
+
+    public function test_library_auto_widen_is_idempotent_after_the_proposed_diff_is_applied(): void
+    {
+        $manifest = [
+            'type' => 'library',
+            'require' => ['illuminate/support' => '^12.0'],
+        ];
+        $first = $this->byName($this->planner->planAll(13, $manifest, []))['illuminate/support'];
+
+        self::assertSame('widen', $this->planner->effectiveConstraintPolicy($manifest));
+        self::assertSame('^12.0 || ^13.0', $first->proposed);
+
+        $manifest['require']['illuminate/support'] = $first->proposed;
+        $second = $this->byName($this->planner->planAll(13, $manifest, []))['illuminate/support'];
+
+        self::assertSame(DependencyDecision::ACTION_KEEP, $second->action);
+        self::assertNull($second->proposed);
+    }
+
+    public function test_explicit_replace_overrides_library_auto_widen(): void
+    {
+        $manifest = [
+            'type' => 'library',
+            'require' => ['illuminate/database' => '^12.0'],
+        ];
+
+        $decision = $this->byName($this->planner->planAll(13, $manifest, [], 'replace'))['illuminate/database'];
+
+        self::assertSame(DependencyDecision::ACTION_BUMP, $decision->action);
+        self::assertSame('^13.0', $decision->proposed);
+        self::assertSame('replace', $this->planner->effectiveConstraintPolicy($manifest, 'replace'));
+    }
+
+    public function test_explicit_widen_applies_to_an_application_manifest(): void
+    {
+        $manifest = [
+            'type' => 'project',
+            'require' => ['illuminate/contracts' => '^12.0'],
+        ];
+
+        $decision = $this->byName($this->planner->planAll(13, $manifest, [], 'widen'))['illuminate/contracts'];
+
+        self::assertSame(DependencyDecision::ACTION_BUMP, $decision->action);
+        self::assertSame('^12.0 || ^13.0', $decision->proposed);
+    }
+
+    public function test_widen_normalizes_single_pipe_and_deduplicates_existing_branches(): void
+    {
+        $manifest = [
+            'type' => 'library',
+            'require' => ['illuminate/contracts' => '^12.0|^12.0'],
+        ];
+
+        $decision = $this->byName($this->planner->planAll(13, $manifest, []))['illuminate/contracts'];
+
+        self::assertSame('^12.0 || ^13.0', $decision->proposed);
+    }
+
+    public function test_illuminate_map_matches_real_framework_replace_components(): void
+    {
+        $manifest = [
+            'require' => [
+                'illuminate/image' => '^12.0',
+                'illuminate/json-schema' => '^12.0',
+                'illuminate/macroable' => '^12.0',
+                'illuminate/reflection' => '^12.0',
+                'illuminate/foundation' => '^12.0',
+            ],
+        ];
+        $decisions = $this->byName($this->planner->planAll(13, $manifest, []));
+
+        foreach (['illuminate/image', 'illuminate/json-schema', 'illuminate/macroable', 'illuminate/reflection'] as $package) {
+            self::assertSame(DependencyDecision::ACTION_BUMP, $decisions[$package]->action);
+            self::assertSame('^13.0', $decisions[$package]->proposed);
+        }
+
+        self::assertSame(DependencyDecision::ACTION_UNKNOWN, $decisions['illuminate/foundation']->action);
+    }
+
     public function test_decision_records_the_authoritative_locked_version_for_guide_analysis(): void
     {
         $decision = $this->byName($this->planner->planAll(

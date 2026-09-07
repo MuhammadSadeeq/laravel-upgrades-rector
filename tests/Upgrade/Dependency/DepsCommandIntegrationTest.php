@@ -115,6 +115,33 @@ JSON
         self::assertStringNotContainsString('Package upgrade guides', $output);
     }
 
+    public function test_library_illuminate_components_are_planned_by_deps_and_policy_is_explicit(): void
+    {
+        $this->writeComposerJson(<<<'JSON'
+{
+    "name": "acme/library",
+    "type": "library",
+    "require": {
+        "illuminate/auth": "^12.0",
+        "illuminate/container": "^12.0",
+        "illuminate/contracts": "^12.0",
+        "illuminate/database": "^12.0"
+    }
+}
+JSON
+        );
+
+        [$exitCode, $output] = $this->runDepsCaptured(13, true);
+
+        self::assertSame(0, $exitCode);
+        self::assertStringContainsString('^12.0 || ^13.0', $output);
+        self::assertStringNotContainsString('no compatibility data', $output);
+
+        [, $replaceOutput] = $this->runDepsCaptured(13, true, 'replace');
+        self::assertStringContainsString('^13.0', $replaceOutput);
+        self::assertStringNotContainsString('^12.0 || ^13.0', $replaceOutput);
+    }
+
     public function test_dry_run_renders_package_guide_actions_not_only_counts_and_urls(): void
     {
         $this->writeComposerJson(<<<'JSON'
@@ -178,7 +205,7 @@ JSON;
     /**
      * @return array{0: int, 1: string}
      */
-    private function runDepsCaptured(int $targetMajor, bool $dryRun): array
+    private function runDepsCaptured(int $targetMajor, bool $dryRun, ?string $constraintPolicy = null): array
     {
         $application = new Application;
         $application->setAutoExit(false);
@@ -191,6 +218,10 @@ JSON;
 
         if ($dryRun) {
             $arguments['--dry-run'] = true;
+        }
+
+        if ($constraintPolicy !== null) {
+            $arguments['--constraint-policy'] = $constraintPolicy;
         }
 
         $output = new BufferedOutput;

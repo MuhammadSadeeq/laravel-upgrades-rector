@@ -44,14 +44,14 @@ final class CompatibilityMatrix
         $packages = $this->packages();
 
         if (! array_key_exists($package, $packages)) {
-            return null;
+            return IlluminateCompatibilityMap::minimumVersionFor($package, $targetMajor);
         }
 
         $entry = $packages[$package];
         $key = (string) $targetMajor;
 
         if (! array_key_exists($key, $entry)) {
-            return null;
+            return IlluminateCompatibilityMap::minimumVersionFor($package, $targetMajor);
         }
 
         $version = $entry[$key];

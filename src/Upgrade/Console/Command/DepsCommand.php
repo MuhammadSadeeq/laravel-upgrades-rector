@@ -54,6 +54,8 @@ final class DepsCommand extends Command
             ->addArgument('target-major', InputArgument::REQUIRED, 'Target Laravel major version (e.g. 11)')
             ->addOption('dry-run', null, InputOption::VALUE_NONE,
                 'Print the planned commands without touching anything')
+            ->addOption('constraint-policy', null, InputOption::VALUE_REQUIRED,
+                'Dependency constraint policy (replace or widen; libraries default to widen)')
             ->addOption('working-dir', 'd', InputOption::VALUE_REQUIRED, 'Project directory', '.')
             ->setHelp(
                 <<<'HELP'
@@ -78,6 +80,13 @@ HELP
             : '.';
 
         $dryRun = (bool) $input->getOption('dry-run');
+        $constraintPolicy = $this->constraintPolicyOption($input);
+
+        if ($constraintPolicy !== null && ! in_array($constraintPolicy, ['replace', 'widen'], true)) {
+            $style->error('Constraint policy must be either replace or widen.');
+
+            return Command::FAILURE;
+        }
 
         $targetArgument = $input->getArgument('target-major');
         $targetArgumentString = is_scalar($targetArgument) ? (string) $targetArgument : '';
@@ -95,7 +104,7 @@ HELP
         }
 
         try {
-            return $this->runDeps($style, $workingDirectory, $targetMajor, $dryRun);
+            return $this->runDeps($style, $workingDirectory, $targetMajor, $dryRun, $constraintPolicy);
         } catch (CompatFileNotFoundException $exception) {
             $style->error($exception->getMessage());
 
@@ -119,8 +128,13 @@ HELP
         }
     }
 
-    private function runDeps(SymfonyStyle $style, string $workingDirectory, int $targetMajor, bool $dryRun): int
-    {
+    private function runDeps(
+        SymfonyStyle $style,
+        string $workingDirectory,
+        int $targetMajor,
+        bool $dryRun,
+        ?string $constraintPolicy,
+    ): int {
         $reader = new ManifestReader;
         $manifest = $reader->readComposerJson($workingDirectory);
         $lockedPackages = $reader->readLockedPackages($workingDirectory);
@@ -134,7 +148,7 @@ HELP
         );
 
         /** @var list<DependencyDecision> $decisions */
-        $decisions = $planner->planAll($targetMajor, $manifest, $lockedPackages);
+        $decisions = $planner->planAll($targetMajor, $manifest, $lockedPackages, $constraintPolicy);
         $guideAnalysis = (new PackageGuideAnalyzer(new PackageGuideCatalog(
             dirname(__DIR__, 4).'/resources/compat/package-guides.json',
         )))->analyze($decisions, $targetMajor, $workingDirectory);
@@ -341,6 +355,13 @@ HELP
         $major = (int) $argument;
 
         return $this->supportPolicy->isSupportedTarget($major) ? $major : null;
+    }
+
+    private function constraintPolicyOption(InputInterface $input): ?string
+    {
+        $value = $input->getOption('constraint-policy');
+
+        return is_string($value) && trim($value) !== '' ? trim($value) : null;
     }
 
     private function indent(string $text): string

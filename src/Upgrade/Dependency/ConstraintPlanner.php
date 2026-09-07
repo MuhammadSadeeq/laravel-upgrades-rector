@@ -6,6 +6,7 @@ namespace MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency;
 
 use Composer\Semver\Intervals;
 use Composer\Semver\VersionParser;
+use InvalidArgumentException;
 use MuhammadSadeeq\LaravelUpgradesRector\Support\Compat\CompatFileLoader;
 
 /**
@@ -16,7 +17,8 @@ use MuhammadSadeeq\LaravelUpgradesRector\Support\Compat\CompatFileLoader;
  * Semantics:
  * - regular packages are kept when their constraint intersects with
  *   ">= matrix-minimum" (i.e. some installable version supports the target);
- *   anything else is bumped to `^<minimum>`;
+ *   anything else is bumped to `^<minimum>`, or widened with the existing
+ *   branches when the effective policy is `widen`;
  * - the `php` platform requirement additionally must not admit ANY version
  *   below the required floor (e.g. `^8.1` becomes `^8.2` even though `^8.1`
  *   admits 8.2), matching the upgrade guides;
@@ -36,8 +38,13 @@ final class ConstraintPlanner
      * @param  array<string, array<string, mixed>>  $lockedPackages  decoded composer.lock entries keyed by name
      * @return list<DependencyDecision>
      */
-    public function planAll(int $targetMajor, array $manifest, array $lockedPackages): array
-    {
+    public function planAll(
+        int $targetMajor,
+        array $manifest,
+        array $lockedPackages,
+        ?string $constraintPolicy = null,
+    ): array {
+        $constraintPolicy = $this->effectiveConstraintPolicy($manifest, $constraintPolicy);
         $decisions = $this->planRemovals($targetMajor, $manifest, $lockedPackages);
 
         $handledByRemovalPolicy = [];
@@ -48,8 +55,30 @@ final class ConstraintPlanner
 
         return array_merge(
             $decisions,
-            $this->plan($targetMajor, $manifest, $handledByRemovalPolicy, $lockedPackages)
+            $this->plan($targetMajor, $manifest, $handledByRemovalPolicy, $lockedPackages, $constraintPolicy)
         );
+    }
+
+    /**
+     * Resolve the policy used for a manifest. D1 requires library packages to
+     * remain installable for both their previous and target Laravel majors;
+     * an explicit CLI policy still overrides that default.
+     *
+     * @param  array<string, mixed>  $manifest
+     */
+    public function effectiveConstraintPolicy(array $manifest, ?string $constraintPolicy = null): string
+    {
+        if ($constraintPolicy === null || trim($constraintPolicy) === '') {
+            return ($manifest['type'] ?? null) === 'library' ? 'widen' : 'replace';
+        }
+
+        $constraintPolicy = trim($constraintPolicy);
+
+        if (! in_array($constraintPolicy, ['replace', 'widen'], true)) {
+            throw new InvalidArgumentException('Constraint policy must be either replace or widen.');
+        }
+
+        return $constraintPolicy;
     }
 
     /**
@@ -69,8 +98,14 @@ final class ConstraintPlanner
      * @param  array<string, array<string, mixed>>  $lockedPackages
      * @return list<DependencyDecision>
      */
-    public function plan(int $targetMajor, array $manifest, array $skipPackages = [], array $lockedPackages = []): array
-    {
+    public function plan(
+        int $targetMajor,
+        array $manifest,
+        array $skipPackages = [],
+        array $lockedPackages = [],
+        ?string $constraintPolicy = null,
+    ): array {
+        $constraintPolicy = $this->effectiveConstraintPolicy($manifest, $constraintPolicy);
         $decisions = [];
 
         foreach (['require', 'require-dev'] as $section) {
@@ -96,6 +131,7 @@ final class ConstraintPlanner
                     $section,
                     $constraint,
                     $lockedPackages,
+                    $constraintPolicy,
                 );
             }
         }
@@ -111,6 +147,7 @@ final class ConstraintPlanner
         string $section,
         string $currentConstraint,
         array $lockedPackages,
+        string $constraintPolicy,
     ): DependencyDecision {
         $installed = $this->installedVersion($package, $lockedPackages);
         $installedSource = $this->installedSource($package, $lockedPackages);
@@ -143,16 +180,87 @@ final class ConstraintPlanner
             );
         }
 
+        $proposed = $this->proposedConstraint(
+            $package,
+            $minimum,
+            $currentConstraint,
+            $constraintPolicy,
+        );
+
         return new DependencyDecision(
             $package,
             $section,
             $currentConstraint,
-            '^'.$minimum,
+            $proposed,
             DependencyDecision::ACTION_BUMP,
-            sprintf('requires %s for Laravel %d', $minimum, $targetMajor),
+            $constraintPolicy === 'widen' && $package !== self::PLATFORM_PACKAGE
+                ? sprintf('widened with %s for Laravel %d', $proposed, $targetMajor)
+                : sprintf('requires %s for Laravel %d', $minimum, $targetMajor),
             $installed,
             $installedSource,
         );
+    }
+
+    private function proposedConstraint(
+        string $package,
+        string $minimum,
+        string $currentConstraint,
+        string $constraintPolicy,
+    ): string {
+        $targetConstraint = '^'.$minimum;
+
+        if ($constraintPolicy !== 'widen' || $package === self::PLATFORM_PACKAGE) {
+            return $targetConstraint;
+        }
+
+        return $this->widenConstraint($currentConstraint, $targetConstraint);
+    }
+
+    private function widenConstraint(string $currentConstraint, string $targetConstraint): string
+    {
+        $rawBranches = preg_split('/\s*\|\|?\s*/', trim($currentConstraint)) ?: [];
+        $branches = [];
+
+        foreach ($rawBranches as $rawBranch) {
+            $branch = trim($rawBranch);
+
+            if ($branch === '') {
+                continue;
+            }
+
+            foreach ($branches as $existingBranch) {
+                if ($this->constraintsEquivalent($existingBranch, $branch)) {
+                    continue 2;
+                }
+            }
+
+            $branches[] = $branch;
+        }
+
+        foreach ($branches as $branch) {
+            if ($this->constraintsEquivalent($branch, $targetConstraint)) {
+                return implode(' || ', $branches);
+            }
+        }
+
+        $branches[] = $targetConstraint;
+
+        return implode(' || ', $branches);
+    }
+
+    private function constraintsEquivalent(string $left, string $right): bool
+    {
+        $parser = new VersionParser;
+
+        try {
+            $leftIntervals = $parser->parseConstraints($left);
+            $rightIntervals = $parser->parseConstraints($right);
+
+            return Intervals::isSubsetOf($leftIntervals, $rightIntervals)
+                && Intervals::isSubsetOf($rightIntervals, $leftIntervals);
+        } catch (\UnexpectedValueException) {
+            return preg_replace('/\s+/', ' ', trim($left)) === preg_replace('/\s+/', ' ', trim($right));
+        }
     }
 
     /**

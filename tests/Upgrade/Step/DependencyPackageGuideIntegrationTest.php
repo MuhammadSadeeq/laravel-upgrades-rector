@@ -79,6 +79,29 @@ final class DependencyPackageGuideIntegrationTest extends TestCase
         self::assertNotEmpty($result->data['packageGuides'] ?? []);
     }
 
+    public function test_dependency_step_consumes_explicit_constraint_policy(): void
+    {
+        file_put_contents($this->directory.'/composer.json', json_encode([
+            'type' => 'project',
+            'require' => ['illuminate/contracts' => '^12.0'],
+        ], JSON_THROW_ON_ERROR));
+
+        $result = $this->step(new AlwaysSuccessfulRunner)->execute($this->context(
+            planMode: true,
+            options: ['constraintPolicy' => 'widen'],
+            fromMajor: 12,
+            toMajor: 13,
+        ));
+
+        self::assertTrue($result->isSuccessful(), $result->message);
+        self::assertSame('widen', $result->data['constraintPolicy'] ?? null);
+        $decisions = $result->data['decisions'] ?? null;
+        self::assertIsArray($decisions);
+        $decision = $decisions[0] ?? null;
+        self::assertIsArray($decision);
+        self::assertSame('^12.0 || ^13.0', $decision['proposed'] ?? null);
+    }
+
     public function test_dependency_findings_are_consumed_by_the_canonical_upgrade_report(): void
     {
         $result = $this->step(new AlwaysSuccessfulRunner)->execute($this->context());
@@ -122,12 +145,18 @@ final class DependencyPackageGuideIntegrationTest extends TestCase
         );
     }
 
-    private function context(bool $planMode = false): UpgradeContext
-    {
+    /** @param array<string, mixed> $options */
+    private function context(
+        bool $planMode = false,
+        array $options = [],
+        int $fromMajor = 10,
+        int $toMajor = 11,
+    ): UpgradeContext {
         return new UpgradeContext(
             $this->directory,
-            new UpgradePlan(10, 11, $planMode),
+            new UpgradePlan($fromMajor, $toMajor, $planMode),
             'dependency-guides-test',
+            $options,
         );
     }
 

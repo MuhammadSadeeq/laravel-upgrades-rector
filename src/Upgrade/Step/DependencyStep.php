@@ -47,7 +47,17 @@ final class DependencyStep implements StepInterface
         }
 
         try {
-            $decisions = $this->planner->planAll($context->toMajor(), $manifest, $lockedPackages);
+            $requestedPolicy = $context->option('constraintPolicy');
+            $requestedPolicy = is_string($requestedPolicy) && trim($requestedPolicy) !== ''
+                ? trim($requestedPolicy)
+                : null;
+            $constraintPolicy = $this->planner->effectiveConstraintPolicy($manifest, $requestedPolicy);
+            $decisions = $this->planner->planAll(
+                $context->toMajor(),
+                $manifest,
+                $lockedPackages,
+                $constraintPolicy,
+            );
             $guideAnalysis = $this->packageGuideAnalyzer->analyze(
                 $decisions,
                 $context->toMajor(),
@@ -76,6 +86,7 @@ final class DependencyStep implements StepInterface
                 $composerBinary,
                 $guideFindings,
                 $guideAnalysis->guides,
+                $constraintPolicy,
             );
         }
 
@@ -173,6 +184,7 @@ final class DependencyStep implements StepInterface
                         'decisions' => $decisionData,
                         'processes' => $processes,
                         'manifestMutated' => $manifestMutated,
+                        'constraintPolicy' => $constraintPolicy,
                         'solverFailure' => true,
                         'dependencyDiagnostics' => $diagnostics,
                         'findings' => $findings,
@@ -195,6 +207,7 @@ final class DependencyStep implements StepInterface
                 'decisions' => $decisionData,
                 'processes' => $processes,
                 'manifestMutated' => $manifestMutated,
+                'constraintPolicy' => $constraintPolicy,
                 'findings' => $guideFindings,
                 'packageGuides' => $guideAnalysis->guides,
             ],
@@ -218,6 +231,7 @@ final class DependencyStep implements StepInterface
         ?string $composerBinary,
         array $guideFindings,
         array $guideData,
+        string $constraintPolicy,
     ): StepResult {
         $bumps = ['require' => [], 'require-dev' => []];
         $removalsBySection = ['require' => [], 'require-dev' => []];
@@ -256,6 +270,7 @@ final class DependencyStep implements StepInterface
                             'requirements' => $bumps,
                             'removals' => $removals,
                         ],
+                        'constraintPolicy' => $constraintPolicy,
                         'findings' => $guideFindings,
                         'packageGuides' => $guideData,
                     ],
@@ -275,6 +290,7 @@ final class DependencyStep implements StepInterface
                             'requirements' => $bumps,
                             'removals' => $removals,
                         ],
+                        'constraintPolicy' => $constraintPolicy,
                         'findings' => $guideFindings,
                         'packageGuides' => $guideData,
                     ],
@@ -289,7 +305,11 @@ final class DependencyStep implements StepInterface
                 return $this->failure(
                     'Composer solver dry-run failed: '.$exception->getMessage(),
                     $decisionData,
-                    extra: ['findings' => $guideFindings, 'packageGuides' => $guideData],
+                    extra: [
+                        'constraintPolicy' => $constraintPolicy,
+                        'findings' => $guideFindings,
+                        'packageGuides' => $guideData,
+                    ],
                 );
             }
 
@@ -313,6 +333,7 @@ final class DependencyStep implements StepInterface
                     'requirements' => $bumps,
                     'removals' => $removals,
                 ],
+                'constraintPolicy' => $constraintPolicy,
                 'findings' => $guideFindings,
                 'packageGuides' => $guideData,
             ],
