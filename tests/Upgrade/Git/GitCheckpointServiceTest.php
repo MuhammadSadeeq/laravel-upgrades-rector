@@ -357,6 +357,45 @@ final class GitCheckpointServiceTest extends TestCase
         self::assertSame('dependencies', $store->firstIncompleteStep(new UpgradePlan(10, 11)));
     }
 
+    public function test_failed_dependency_solver_proposal_is_checkpointed_while_exit_three_is_preserved(): void
+    {
+        $runner = new GitCheckpointFakeRunner([
+            $this->processResult(0, $this->projectDirectory),
+            $this->processResult(0),
+            $this->processResult(0, "?? composer.json\0"),
+            $this->processResult(0),
+            $this->processResult(0, '[main abc1234] chore(upgrade): propose Laravel 11 dependencies'),
+        ]);
+        $steps = [];
+
+        foreach (UpgradePlan::canonicalStepNames() as $name) {
+            $steps[] = $name === 'dependencies' ? new GitDependencySolverFailureStep : new GitRunnerStep($name);
+        }
+
+        $result = (new UpgradeRunner(
+            new StateStore($this->projectDirectory),
+            $steps,
+            null,
+            new GitCheckpointService($runner),
+        ))->run(new UpgradePlan(10, 11));
+
+        self::assertTrue($result->isFailure());
+        self::assertSame(3, $result->exitCode);
+        self::assertSame('dependencies', $result->failedStep);
+        self::assertSame(5, count($runner->requests));
+        self::assertSame('add', $runner->requests[3]->arguments[1] ?? null);
+        self::assertSame(['composer.json'], array_slice($runner->requests[3]->arguments, 3));
+        self::assertSame('commit', $runner->requests[4]->arguments[1] ?? null);
+        self::assertStringContainsString(
+            'chore(upgrade): propose Laravel 11 dependencies',
+            $runner->requests[4]->arguments[4] ?? '',
+        );
+
+        $execution = $result->stepResults[1] ?? null;
+        self::assertNotNull($execution);
+        self::assertSame('abc1234', $execution->result->data['git']['commit'] ?? null);
+    }
+
     /** @param array<string, mixed> $options */
     private function context(array $options = [], bool $planMode = false): UpgradeContext
     {
@@ -435,5 +474,27 @@ final class GitRunnerStep implements StepInterface
         return $this->stepName === 'dependencies'
             ? StepResult::successful(['composer.json'])
             : StepResult::successful();
+    }
+}
+
+/** @internal */
+final class GitDependencySolverFailureStep implements StepInterface
+{
+    public function name(): string
+    {
+        return 'dependencies';
+    }
+
+    public function execute(UpgradeContext $context): StepResult
+    {
+        return StepResult::failed(
+            message: 'Composer solver dry-run failed.',
+            changedFiles: ['composer.json'],
+            data: [
+                'manifestMutated' => true,
+                'solverFailure' => true,
+            ],
+            exitCode: 3,
+        );
     }
 }

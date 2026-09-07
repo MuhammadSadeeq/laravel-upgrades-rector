@@ -294,6 +294,51 @@ final class UpgradeReportGeneratorTest extends TestCase
         self::assertStringContainsString('Review the failed test.', $markdown);
     }
 
+    public function test_dependency_solver_failure_is_rendered_as_a_high_manual_action(): void
+    {
+        mkdir($this->directory.'/.laravel-upgrade', 0777, true);
+        $context = new UpgradeContext(
+            $this->directory,
+            new UpgradePlan(10, 11),
+            'solver-failure-run',
+        );
+        $finding = [
+            'id' => 'dependency-solver-11',
+            'ruleId' => 'laravelUpgrade.dependencySolver',
+            'severity' => 'high',
+            'laravelVersion' => 11,
+            'file' => 'composer.json',
+            'line' => 1,
+            'message' => 'Composer blocker output: package conflict.',
+            'action' => 'Resolve the constraint and run vendor/bin/laravel-upgrade continue.',
+            'guideUrl' => 'https://getcomposer.org/doc/03-cli.md#prohibits',
+        ];
+
+        (new UpgradeReportGenerator)->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'dependencies',
+            StepResult::failed(
+                message: 'Composer solver dry-run failed.',
+                changedFiles: ['composer.json'],
+                findingsCount: 1,
+                data: [
+                    'manifestMutated' => true,
+                    'solverFailure' => true,
+                    'findings' => [$finding],
+                ],
+                exitCode: 3,
+            ),
+        ));
+
+        $markdown = file_get_contents($this->directory.'/UPGRADE-REPORT.md');
+        self::assertIsString($markdown);
+        self::assertStringContainsString('Composer blocker output: package conflict.', $markdown);
+        self::assertStringContainsString('run vendor/bin/laravel-upgrade continue.', $markdown);
+        self::assertStringNotContainsString('None identified.', $markdown);
+    }
+
     public function test_report_identity_preserves_metadata_variants_and_collapses_exact_duplicates(): void
     {
         mkdir($this->directory.'/.laravel-upgrade', 0777, true);

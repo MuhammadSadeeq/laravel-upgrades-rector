@@ -103,6 +103,31 @@ final class ComposerProcessAdapter
     }
 
     /**
+     * Explain why Composer cannot install a package/version constraint.
+     *
+     * This is deliberately kept as a separate operation from the solver so a
+     * failed proposal can preserve the original solver result while adding
+     * actionable diagnostics to the upgrade report.
+     */
+    public function whyNot(
+        string $workingDirectory,
+        string $package,
+        string $constraint,
+        ?string $composerBinary = null,
+    ): ProcessResult {
+        return $this->run(
+            [
+                $this->binaryResolver->composerBinary($composerBinary),
+                'why-not',
+                $package,
+                $constraint,
+                '--no-interaction',
+            ],
+            $workingDirectory,
+        );
+    }
+
+    /**
      * Preview proposed direct dependency constraints without changing the
      * manifest. Composer's require dry-run accepts all constraints for one
      * dependency section in a single argv request.

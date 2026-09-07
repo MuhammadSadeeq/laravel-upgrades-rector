@@ -253,6 +253,23 @@ final class UpgradeRunner
                 $results[] = $execution;
 
                 if ($result->isFailed()) {
+                    // A dependency solver failure is special: the dependency
+                    // step intentionally leaves its proposal in composer.json
+                    // so the user can inspect/fix it and resume. Checkpoint
+                    // only this explicitly marked recovery path; arbitrary
+                    // failed steps must never be committed automatically.
+                    if ($this->shouldCheckpointFailedDependency($stepName, $result)) {
+                        $result = $this->checkpointFailedDependency($stepName, $context, $result);
+                        $execution = new StepExecutionResult(
+                            transition: $transition,
+                            fromMajor: $targetMajor - 1,
+                            toMajor: $targetMajor,
+                            step: $stepName,
+                            result: $result,
+                        );
+                        $results[array_key_last($results)] = $execution;
+                    }
+
                     $reportFailure = $this->reportFailure($context, $execution);
 
                     if ($reportFailure !== null) {
@@ -619,6 +636,67 @@ final class UpgradeRunner
     {
         $data = $result->data;
         $data['git'] = $checkpointData;
+
+        return new StepResult(
+            status: $result->status,
+            changedFiles: $result->changedFiles,
+            findingsCount: $result->findingsCount,
+            message: $result->message,
+            data: $data,
+            exitCode: $result->exitCode,
+        );
+    }
+
+    private function shouldCheckpointFailedDependency(string $step, StepResult $result): bool
+    {
+        return $this->gitCheckpoint !== null
+            && $step === 'dependencies'
+            && ($result->data['manifestMutated'] ?? false) === true
+            && ($result->data['solverFailure'] ?? false) === true;
+    }
+
+    private function checkpointFailedDependency(
+        string $step,
+        UpgradeContext $context,
+        StepResult $result,
+    ): StepResult {
+        try {
+            $checkpoint = $this->gitCheckpoint?->afterStep($step, $context, $result);
+        } catch (Throwable $exception) {
+            $data = $result->data;
+            $data['gitRecovery'] = [
+                'status' => 'failed',
+                'message' => 'Git checkpoint failed: '.$this->exceptionMessage($exception),
+            ];
+
+            return new StepResult(
+                status: $result->status,
+                changedFiles: $result->changedFiles,
+                findingsCount: $result->findingsCount,
+                message: $result->message,
+                data: $data,
+                exitCode: $result->exitCode,
+            );
+        }
+
+        if ($checkpoint === null) {
+            return $result;
+        }
+
+        $data = $result->data;
+
+        if ($checkpoint->isSuccessful()) {
+            $data['git'] = $checkpoint->data;
+        } else {
+            // Keep the solver's exit 3 and message authoritative. The report
+            // still records a checkpoint error so a user can retry safely.
+            $data['gitRecovery'] = [
+                'status' => $checkpoint->status,
+                'message' => $checkpoint->message,
+                'data' => $checkpoint->data,
+                'exitCode' => $checkpoint->exitCode,
+            ];
+        }
 
         return new StepResult(
             status: $result->status,

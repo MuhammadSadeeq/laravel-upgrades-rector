@@ -53,6 +53,17 @@ final class ConstraintPlanner
     }
 
     /**
+     * Return the compatibility floor used for a package in a target major.
+     *
+     * Dependency recovery uses this for Composer's platform diagnostics so
+     * the reported `why-not php` query is tied to the same matrix as planning.
+     */
+    public function minimumVersionFor(string $package, int $targetMajor): ?string
+    {
+        return $this->matrix->minimumVersionFor($package, $targetMajor);
+    }
+
+    /**
      * @param  array<string, mixed>  $manifest
      * @param  array<string, true>  $skipPackages
      * @param  array<string, array<string, mixed>>  $lockedPackages

@@ -471,6 +471,39 @@ JSON);
         self::assertContains('--dry-run', $runner->requests[2]->arguments);
     }
 
+    public function test_solver_failure_captures_why_not_diagnostics_and_a_high_manual_action(): void
+    {
+        $runner = new FakeProcessRunner([
+            new ProcessResult([], 0, 'required'),
+            new ProcessResult([], 0, 'valid'),
+            new ProcessResult([], 3, 'solver blocker: package conflict'),
+            new ProcessResult([], 1, 'framework blocker: acme/package requires laravel/framework <11'),
+            new ProcessResult([], 1, 'php blocker: current platform is PHP 8.1'),
+        ]);
+
+        $result = $this->dependencyStep($runner)->execute($this->context());
+
+        self::assertTrue($result->isFailed());
+        self::assertSame(3, $result->exitCode);
+        self::assertSame(['composer.json'], $result->changedFiles);
+        self::assertTrue($result->data['manifestMutated'] ?? false);
+        self::assertTrue($result->data['solverFailure'] ?? false);
+        self::assertCount(5, $runner->requests);
+        self::assertSame('why-not', $runner->requests[3]->arguments[1] ?? null);
+        self::assertSame(['laravel/framework', '^11.0'], array_slice($runner->requests[3]->arguments, 2, 2));
+        self::assertSame(['php', '8.2.0'], array_slice($runner->requests[4]->arguments, 2, 2));
+
+        $findings = $result->data['findings'] ?? null;
+        self::assertIsArray($findings);
+        self::assertCount(1, $findings);
+        $finding = $findings[0] ?? null;
+        self::assertIsArray($finding);
+        self::assertSame('high', $finding['severity'] ?? null);
+        self::assertStringContainsString('solver blocker', $finding['message'] ?? '');
+        self::assertStringContainsString('framework blocker', $finding['message'] ?? '');
+        self::assertStringContainsString('continue', $finding['action'] ?? '');
+    }
+
     public function test_install_is_skipped_in_plan_mode_and_when_disabled(): void
     {
         $runner = new FakeProcessRunner;

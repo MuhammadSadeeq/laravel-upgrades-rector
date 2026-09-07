@@ -78,6 +78,7 @@ final class DependencyStep implements StepInterface
         }
 
         $processes = [];
+        $manifestMutated = false;
         $removeBySection = ['require' => [], 'require-dev' => []];
 
         foreach ($decisions as $decision) {
@@ -106,8 +107,12 @@ final class DependencyStep implements StepInterface
                 $processes[] = $this->processData($result);
 
                 if (! $result->isSuccessful()) {
-                    return $this->failure('Composer dependency removal failed.', $decisionData, $processes);
+                    return $this->failure('Composer dependency removal failed.', $decisionData, $processes, [
+                        'manifestMutated' => $manifestMutated,
+                    ]);
                 }
+
+                $manifestMutated = true;
             }
         }
 
@@ -131,8 +136,12 @@ final class DependencyStep implements StepInterface
                 $processes[] = $this->processData($result);
 
                 if (! $result->isSuccessful()) {
-                    return $this->failure('Composer dependency update failed.', $decisionData, $processes);
+                    return $this->failure('Composer dependency update failed.', $decisionData, $processes, [
+                        'manifestMutated' => $manifestMutated,
+                    ]);
                 }
+
+                $manifestMutated = true;
             }
         }
 
@@ -141,25 +150,49 @@ final class DependencyStep implements StepInterface
             $processes[] = $this->processData($validation);
 
             if (! $validation->isSuccessful()) {
-                return $this->failure('composer.json failed after dependency changes.', $decisionData, $processes);
+                return $this->failure('composer.json failed after dependency changes.', $decisionData, $processes, [
+                    'manifestMutated' => $manifestMutated,
+                ]);
             }
 
             $solver = $this->composer->solverDryRun($context->workingDirectory, $composerBinary);
             $processes[] = $this->processData($solver);
 
             if (! $solver->isSuccessful()) {
-                return $this->failure('Composer solver dry-run failed.', $decisionData, $processes);
+                $diagnostics = $this->solverDiagnostics($context, $composerBinary);
+                $solverFinding = $this->solverFinding($context, $solver, $diagnostics);
+                $findings = array_merge($guideFindings, [$solverFinding]);
+
+                return StepResult::failed(
+                    message: 'Composer solver dry-run failed; the dependency proposal remains in composer.json. Resolve the reported constraints and run `continue`.',
+                    changedFiles: $manifestMutated ? ['composer.json'] : [],
+                    findingsCount: count($findings),
+                    data: [
+                        'decisions' => $decisionData,
+                        'processes' => $processes,
+                        'manifestMutated' => $manifestMutated,
+                        'solverFailure' => true,
+                        'dependencyDiagnostics' => $diagnostics,
+                        'findings' => $findings,
+                        'packageGuides' => $guideAnalysis->guides,
+                    ],
+                    exitCode: 3,
+                );
             }
         } catch (Throwable $exception) {
-            return $this->failure('Composer dependency validation failed: '.$exception->getMessage(), $decisionData, $processes);
+            return $this->failure('Composer dependency validation failed: '.$exception->getMessage(), $decisionData, $processes, [
+                'manifestMutated' => $manifestMutated,
+            ]);
         }
 
         return StepResult::successful(
             message: 'Dependency decisions applied.',
+            changedFiles: $manifestMutated ? ['composer.json'] : [],
             findingsCount: count($guideFindings),
             data: [
                 'decisions' => $decisionData,
                 'processes' => $processes,
+                'manifestMutated' => $manifestMutated,
                 'findings' => $guideFindings,
                 'packageGuides' => $guideAnalysis->guides,
             ],
@@ -290,6 +323,101 @@ final class DependencyStep implements StepInterface
         $binary = $context->option('composerBinary');
 
         return is_string($binary) && $binary !== '' ? $binary : null;
+    }
+
+    /**
+     * Capture bounded, best-effort explanations after Composer rejects a
+     * mutated manifest. A failed why-not command is itself useful evidence,
+     * so it is recorded rather than replacing the original solver failure.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function solverDiagnostics(UpgradeContext $context, ?string $composerBinary): array
+    {
+        $queries = [
+            ['package' => 'laravel/framework', 'constraint' => '^'.$context->toMajor().'.0'],
+        ];
+        $phpConstraint = $this->planner->minimumVersionFor('php', $context->toMajor());
+
+        if ($phpConstraint !== null) {
+            $queries[] = ['package' => 'php', 'constraint' => $phpConstraint];
+        }
+
+        $diagnostics = [];
+
+        foreach ($queries as $query) {
+            try {
+                $result = $this->composer->whyNot(
+                    $context->workingDirectory,
+                    $query['package'],
+                    $query['constraint'],
+                    $composerBinary,
+                );
+                $diagnostics[] = $this->processData($result) + $query;
+            } catch (Throwable $exception) {
+                $diagnostics[] = $query + [
+                    'command' => ['composer', 'why-not', $query['package'], $query['constraint']],
+                    'exitCode' => null,
+                    'output' => '',
+                    'error' => $exception->getMessage() !== '' ? $exception->getMessage() : $exception::class,
+                ];
+            }
+        }
+
+        return $diagnostics;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $diagnostics
+     * @return array<string, mixed>
+     */
+    private function solverFinding(UpgradeContext $context, ProcessResult $solver, array $diagnostics): array
+    {
+        $evidence = ['solver: '.$this->singleLine($solver->combinedOutput(), 1200)];
+
+        foreach ($diagnostics as $diagnostic) {
+            $package = is_string($diagnostic['package'] ?? null) ? $diagnostic['package'] : 'unknown';
+            $output = is_string($diagnostic['output'] ?? null) ? $diagnostic['output'] : '';
+            $error = is_string($diagnostic['error'] ?? null) ? $diagnostic['error'] : '';
+            $detail = $output !== '' ? $output : $error;
+
+            if ($detail !== '') {
+                $evidence[] = $package.': '.$this->singleLine($detail, 600);
+            }
+        }
+
+        $message = sprintf(
+            'Composer rejected the Laravel %d dependency proposal. Blocker/output: %s The edited composer.json was retained for review.',
+            $context->toMajor(),
+            implode(' | ', array_filter($evidence)),
+        );
+
+        return (new Finding(
+            id: 'dependency-solver-'.$context->toMajor(),
+            ruleId: 'laravelUpgrade.dependencySolver',
+            severity: Finding::SEVERITY_HIGH,
+            laravelVersion: $context->toMajor(),
+            file: 'composer.json',
+            line: 1,
+            message: $message,
+            action: sprintf(
+                'Use the why-not diagnostics to resolve the blocking package/PHP constraint, then run `vendor/bin/laravel-upgrade continue` (or `continue --no-git` if appropriate).',
+            ),
+            guideUrl: 'https://getcomposer.org/doc/03-cli.md#prohibits',
+            autoFixed: false,
+            confidence: 'high',
+        ))->toArray();
+    }
+
+    private function singleLine(string $value, int $limit): string
+    {
+        $value = trim((string) preg_replace('/\s+/', ' ', $value));
+
+        if (strlen($value) <= $limit) {
+            return $value !== '' ? $value : 'No output was returned.';
+        }
+
+        return substr($value, 0, $limit - 1).'…';
     }
 
     /**
