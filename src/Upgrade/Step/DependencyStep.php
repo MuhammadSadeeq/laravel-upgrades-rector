@@ -17,6 +17,8 @@ use Throwable;
 /** Computes and, when requested, applies Composer dependency decisions. */
 final class DependencyStep implements StepInterface
 {
+    private const MAX_DIAGNOSTIC_OUTPUT_BYTES = 8192;
+
     public function __construct(
         private readonly ConstraintPlanner $planner,
         private readonly ComposerProcessAdapter $composer,
@@ -353,13 +355,18 @@ final class DependencyStep implements StepInterface
                     $query['constraint'],
                     $composerBinary,
                 );
-                $diagnostics[] = $this->processData($result) + $query;
+                $process = $this->processData($result);
+                $output = $process['output'] ?? '';
+                $process['output'] = $this->boundedDiagnostic(is_string($output) ? $output : '');
+                $diagnostics[] = $process + $query;
             } catch (Throwable $exception) {
                 $diagnostics[] = $query + [
                     'command' => ['composer', 'why-not', $query['package'], $query['constraint']],
                     'exitCode' => null,
                     'output' => '',
-                    'error' => $exception->getMessage() !== '' ? $exception->getMessage() : $exception::class,
+                    'error' => $this->boundedDiagnostic(
+                        $exception->getMessage() !== '' ? $exception->getMessage() : $exception::class,
+                    ),
                 ];
             }
         }
@@ -389,7 +396,7 @@ final class DependencyStep implements StepInterface
         $message = sprintf(
             'Composer rejected the Laravel %d dependency proposal. Blocker/output: %s The edited composer.json was retained for review.',
             $context->toMajor(),
-            implode(' | ', array_filter($evidence)),
+            implode(' | ', $evidence),
         );
 
         return (new Finding(
@@ -417,7 +424,27 @@ final class DependencyStep implements StepInterface
             return $value !== '' ? $value : 'No output was returned.';
         }
 
-        return substr($value, 0, $limit - 1).'…';
+        $suffix = '...';
+
+        return substr($value, 0, $limit - strlen($suffix)).$suffix;
+    }
+
+    /**
+     * Keep diagnostic payloads useful without allowing Composer output to
+     * grow the canonical report without bound. substr() intentionally works
+     * on bytes here: Composer output is opaque process text, not user-facing
+     * UTF-8 that we should attempt to reinterpret.
+     */
+    private function boundedDiagnostic(string $value): string
+    {
+        if (strlen($value) <= self::MAX_DIAGNOSTIC_OUTPUT_BYTES) {
+            return $value;
+        }
+
+        $suffix = "\n...[truncated]";
+        $available = self::MAX_DIAGNOSTIC_OUTPUT_BYTES - strlen($suffix);
+
+        return substr($value, 0, $available).$suffix;
     }
 
     /**

@@ -683,6 +683,13 @@ final class UpgradeRunner
             return $result;
         }
 
+        if ($checkpoint->isSkipped()) {
+            // A missing repository or explicit noGit is an intentional skip,
+            // not a failed recovery attempt. Preserve the original solver
+            // failure without adding misleading Git recovery data.
+            return $result;
+        }
+
         $data = $result->data;
 
         if ($checkpoint->isSuccessful()) {

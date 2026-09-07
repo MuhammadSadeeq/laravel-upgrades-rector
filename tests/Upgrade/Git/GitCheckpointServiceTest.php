@@ -6,8 +6,10 @@ namespace MuhammadSadeeq\LaravelUpgradesRector\Tests\Upgrade\Git;
 
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Git\GitCheckpointService;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Journal\StateStore;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\StepExecutionResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradePlan;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradeRunner;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradeRunResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRequest;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRunner;
@@ -393,7 +395,127 @@ final class GitCheckpointServiceTest extends TestCase
 
         $execution = $result->stepResults[1] ?? null;
         self::assertNotNull($execution);
-        self::assertSame('abc1234', $execution->result->data['git']['commit'] ?? null);
+        $git = $execution->result->data['git'] ?? null;
+        self::assertIsArray($git);
+        self::assertSame('abc1234', $git['commit'] ?? null);
+    }
+
+    public function test_failed_dependency_checkpoint_add_failure_preserves_solver_exit_and_finding(): void
+    {
+        $runner = new GitCheckpointFakeRunner([
+            $this->processResult(0, $this->projectDirectory),
+            $this->processResult(0),
+            $this->processResult(0, "?? composer.json\0"),
+            $this->processResult(7, '', 'permission denied'),
+        ]);
+
+        $result = $this->failedDependencyRun($runner);
+        $execution = $result->stepResults[1] ?? null;
+
+        self::assertTrue($result->isFailure());
+        self::assertSame(3, $result->exitCode);
+        self::assertNotNull($execution);
+        $recovery = $execution->result->data['gitRecovery'] ?? null;
+        self::assertIsArray($recovery);
+        self::assertSame('failed', $recovery['status'] ?? null);
+        $finding = $this->findingFromExecution($execution);
+        self::assertSame('high', $finding['severity'] ?? null);
+    }
+
+    public function test_failed_dependency_checkpoint_commit_failure_preserves_solver_exit_and_finding(): void
+    {
+        $runner = new GitCheckpointFakeRunner([
+            $this->processResult(0, $this->projectDirectory),
+            $this->processResult(0),
+            $this->processResult(0, "?? composer.json\0"),
+            $this->processResult(0),
+            $this->processResult(7, '', 'commit rejected'),
+        ]);
+
+        $result = $this->failedDependencyRun($runner);
+        $execution = $result->stepResults[1] ?? null;
+
+        self::assertTrue($result->isFailure());
+        self::assertSame(3, $result->exitCode);
+        self::assertNotNull($execution);
+        $recovery = $execution->result->data['gitRecovery'] ?? null;
+        self::assertIsArray($recovery);
+        self::assertSame('failed', $recovery['status'] ?? null);
+        $finding = $this->findingFromExecution($execution);
+        self::assertSame('high', $finding['severity'] ?? null);
+    }
+
+    public function test_failed_dependency_checkpoint_exception_preserves_solver_exit_and_finding(): void
+    {
+        $runner = new GitCheckpointFakeRunner([
+            $this->processResult(0, $this->projectDirectory),
+            $this->processResult(0),
+            $this->processResult(0, "?? composer.json\0"),
+        ]);
+
+        $result = $this->failedDependencyRun($runner);
+        $execution = $result->stepResults[1] ?? null;
+
+        self::assertTrue($result->isFailure());
+        self::assertSame(3, $result->exitCode);
+        self::assertNotNull($execution);
+        $recovery = $execution->result->data['gitRecovery'] ?? null;
+        self::assertIsArray($recovery);
+        self::assertSame('failed', $recovery['status'] ?? null);
+        $recoveryMessage = $recovery['message'] ?? null;
+        self::assertIsString($recoveryMessage);
+        self::assertStringContainsString('Unexpected git process', $recoveryMessage);
+        $finding = $this->findingFromExecution($execution);
+        self::assertSame('high', $finding['severity'] ?? null);
+    }
+
+    public function test_failed_dependency_checkpoint_skip_is_not_recorded_as_recovery_failure(): void
+    {
+        $result = $this->failedDependencyRun(new GitCheckpointFakeRunner, ['noGit' => true]);
+        $execution = $result->stepResults[1] ?? null;
+
+        self::assertTrue($result->isFailure());
+        self::assertSame(3, $result->exitCode);
+        self::assertNotNull($execution);
+        self::assertArrayNotHasKey('gitRecovery', $execution->result->data);
+        $finding = $this->findingFromExecution($execution);
+        self::assertSame('high', $finding['severity'] ?? null);
+    }
+
+    /** @return array<string, mixed> */
+    private function findingFromExecution(StepExecutionResult $execution): array
+    {
+        $findings = $execution->result->data['findings'] ?? null;
+        self::assertIsArray($findings);
+        $finding = $findings[0] ?? null;
+        self::assertIsArray($finding);
+
+        $stringKeyFinding = [];
+
+        foreach ($finding as $key => $value) {
+            if (is_string($key)) {
+                $stringKeyFinding[$key] = $value;
+            }
+        }
+
+        return $stringKeyFinding;
+    }
+
+    /** @param array<string, mixed> $options */
+    private function failedDependencyRun(GitCheckpointFakeRunner $runner, array $options = []): UpgradeRunResult
+    {
+        $steps = [];
+
+        foreach (UpgradePlan::canonicalStepNames() as $name) {
+            $steps[] = $name === 'dependencies' ? new GitDependencySolverFailureStep : new GitRunnerStep($name);
+        }
+
+        return (new UpgradeRunner(
+            new StateStore($this->projectDirectory),
+            $steps,
+            null,
+            new GitCheckpointService($runner),
+        ))->run(new UpgradePlan(10, 11), $options);
     }
 
     /** @param array<string, mixed> $options */
@@ -493,7 +615,19 @@ final class GitDependencySolverFailureStep implements StepInterface
             data: [
                 'manifestMutated' => true,
                 'solverFailure' => true,
+                'findings' => [[
+                    'id' => 'dependency-solver-11',
+                    'ruleId' => 'laravelUpgrade.dependencySolver',
+                    'severity' => 'high',
+                    'laravelVersion' => 11,
+                    'file' => 'composer.json',
+                    'line' => 1,
+                    'message' => 'Composer solver blocker output.',
+                    'action' => 'Resolve the blocker and run continue.',
+                    'guideUrl' => 'https://getcomposer.org/doc/03-cli.md#prohibits',
+                ]],
             ],
+            findingsCount: 1,
             exitCode: 3,
         );
     }

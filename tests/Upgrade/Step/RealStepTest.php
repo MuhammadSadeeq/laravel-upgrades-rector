@@ -499,9 +499,54 @@ JSON);
         $finding = $findings[0] ?? null;
         self::assertIsArray($finding);
         self::assertSame('high', $finding['severity'] ?? null);
-        self::assertStringContainsString('solver blocker', $finding['message'] ?? '');
-        self::assertStringContainsString('framework blocker', $finding['message'] ?? '');
-        self::assertStringContainsString('continue', $finding['action'] ?? '');
+        $findingMessage = $finding['message'] ?? null;
+        self::assertIsString($findingMessage);
+        self::assertStringContainsString('solver blocker', $findingMessage);
+        self::assertStringContainsString('framework blocker', $findingMessage);
+        $findingAction = $finding['action'] ?? null;
+        self::assertIsString($findingAction);
+        self::assertStringContainsString('continue', $findingAction);
+    }
+
+    public function test_solver_diagnostics_bound_large_composer_output_before_persisting_it(): void
+    {
+        $solverOutput = 'solver blocker '.str_repeat('x', 50000);
+        $frameworkOutput = 'framework blocker '.str_repeat('y', 50000);
+        $phpOutput = 'php blocker '.str_repeat('z', 50000);
+        $runner = new FakeProcessRunner([
+            new ProcessResult([], 0, 'required'),
+            new ProcessResult([], 0, 'valid'),
+            new ProcessResult([], 3, $solverOutput, $solverOutput),
+            new ProcessResult([], 1, $frameworkOutput, $frameworkOutput),
+            new ProcessResult([], 1, $phpOutput, $phpOutput),
+        ]);
+
+        $result = $this->dependencyStep($runner)->execute($this->context());
+
+        self::assertTrue($result->isFailed());
+        self::assertSame(3, $result->exitCode);
+        $diagnostics = $result->data['dependencyDiagnostics'] ?? null;
+        self::assertIsArray($diagnostics);
+        self::assertCount(2, $diagnostics);
+
+        foreach ($diagnostics as $diagnostic) {
+            self::assertIsArray($diagnostic);
+            $output = $diagnostic['output'] ?? null;
+            self::assertIsString($output);
+            self::assertLessThanOrEqual(8192, strlen($output));
+            self::assertStringContainsString('[truncated]', $output);
+        }
+
+        $frameworkDiagnostic = $diagnostics[0] ?? null;
+        self::assertIsArray($frameworkDiagnostic);
+        $frameworkDiagnosticOutput = $frameworkDiagnostic['output'] ?? null;
+        self::assertIsString($frameworkDiagnosticOutput);
+        self::assertStringContainsString('framework blocker', $frameworkDiagnosticOutput);
+        $phpDiagnostic = $diagnostics[1] ?? null;
+        self::assertIsArray($phpDiagnostic);
+        $phpDiagnosticOutput = $phpDiagnostic['output'] ?? null;
+        self::assertIsString($phpDiagnosticOutput);
+        self::assertStringContainsString('php blocker', $phpDiagnosticOutput);
     }
 
     public function test_install_is_skipped_in_plan_mode_and_when_disabled(): void
