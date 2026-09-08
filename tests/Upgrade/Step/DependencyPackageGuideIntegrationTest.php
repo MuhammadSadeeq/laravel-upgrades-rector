@@ -102,6 +102,24 @@ final class DependencyPackageGuideIntegrationTest extends TestCase
         self::assertSame('^12.0 || ^13.0', $decision['proposed'] ?? null);
     }
 
+    public function test_solver_failure_result_retains_effective_constraint_policy(): void
+    {
+        file_put_contents($this->directory.'/composer.json', json_encode([
+            'type' => 'library',
+            'require' => ['illuminate/contracts' => '^13.0'],
+        ], JSON_THROW_ON_ERROR));
+
+        $result = $this->step(new FailedSolverRunner)->execute($this->context(
+            planMode: true,
+            options: ['solverDryRun' => true],
+            fromMajor: 12,
+            toMajor: 13,
+        ));
+
+        self::assertTrue($result->isFailed(), $result->message);
+        self::assertSame('widen', $result->data['constraintPolicy'] ?? null);
+    }
+
     public function test_dependency_findings_are_consumed_by_the_canonical_upgrade_report(): void
     {
         $result = $this->step(new AlwaysSuccessfulRunner)->execute($this->context());
@@ -201,5 +219,14 @@ final class AlwaysSuccessfulRunner implements ProcessRunner
         $this->requests[] = $request;
 
         return new ProcessResult($request->arguments, 0, 'ok');
+    }
+}
+
+/** @internal */
+final class FailedSolverRunner implements ProcessRunner
+{
+    public function run(ProcessRequest $request): ProcessResult
+    {
+        return new ProcessResult($request->arguments, 1, 'solver blocked');
     }
 }

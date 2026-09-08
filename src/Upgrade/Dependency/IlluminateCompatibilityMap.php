@@ -78,8 +78,8 @@ final class IlluminateCompatibilityMap
             'pipeline' => true,
             'process' => true,
             'queue' => true,
-            'redis' => true,
             'reflection' => true,
+            'redis' => true,
             'routing' => true,
             'session' => true,
             'support' => true,
@@ -128,6 +128,19 @@ final class IlluminateCompatibilityMap
             'view' => true,
         ],
     ];
+
+    /**
+     * @return list<string>
+     */
+    public static function packagesForMajor(int $targetMajor): array
+    {
+        $components = self::COMPONENTS_BY_MAJOR[$targetMajor] ?? [];
+
+        return array_map(
+            static fn (string $component): string => 'illuminate/'.$component,
+            array_keys($components),
+        );
+    }
 
     public static function minimumVersionFor(string $package, int $targetMajor): ?string
     {

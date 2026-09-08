@@ -317,6 +317,7 @@ final class DependencyStep implements StepInterface
 
             if (! $solver->isSuccessful()) {
                 return $this->failure('Composer solver dry-run failed.', $decisionData, $processes, [
+                    'constraintPolicy' => $constraintPolicy,
                     'findings' => $guideFindings,
                     'packageGuides' => $guideData,
                 ]);

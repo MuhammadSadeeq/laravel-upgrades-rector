@@ -7,6 +7,8 @@ namespace MuhammadSadeeq\LaravelUpgradesRector\Tests\Upgrade\Dependency;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\CompatibilityMatrix;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\ConstraintPlanner;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\DependencyDecision;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\IlluminateCompatibilityMap;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class ConstraintPlannerTest extends TestCase
@@ -163,6 +165,56 @@ final class ConstraintPlannerTest extends TestCase
         $decision = $this->byName($this->planner->planAll(13, $manifest, []))['illuminate/contracts'];
 
         self::assertSame('^12.0 || ^13.0', $decision->proposed);
+    }
+
+    public function test_malformed_library_constraint_is_flagged_instead_of_widened(): void
+    {
+        $decision = $this->byName($this->planner->planAll(13, [
+            'type' => 'library',
+            'require' => ['illuminate/contracts' => 'not-a-constraint'],
+        ], []))['illuminate/contracts'];
+
+        self::assertSame(DependencyDecision::ACTION_UNKNOWN, $decision->action);
+        self::assertNull($decision->proposed);
+        self::assertStringContainsString('malformed Composer constraint', $decision->reason);
+    }
+
+    public function test_malformed_constraint_is_also_flagged_under_explicit_replace(): void
+    {
+        $decision = $this->byName($this->planner->planAll(13, [
+            'type' => 'project',
+            'require' => ['illuminate/contracts' => 'not-a-constraint'],
+        ], [], 'replace'))['illuminate/contracts'];
+
+        self::assertSame(DependencyDecision::ACTION_UNKNOWN, $decision->action);
+        self::assertNull($decision->proposed);
+    }
+
+    #[DataProvider('illuminateMajorProvider')]
+    public function test_illuminate_map_matches_every_framework_replace_component(int $major): void
+    {
+        $frameworkComposerPath = dirname(__DIR__, 3).sprintf('/tests/env/laravel-%d/vendor/laravel/framework/composer.json', $major);
+
+        if (! is_file($frameworkComposerPath)) {
+            self::markTestSkipped(sprintf('Laravel %d framework fixture is not installed.', $major));
+        }
+
+        $frameworkComposer = json_decode((string) file_get_contents($frameworkComposerPath), true, 512, JSON_THROW_ON_ERROR);
+        $replace = is_array($frameworkComposer['replace'] ?? null) ? $frameworkComposer['replace'] : [];
+        $expected = array_values(array_filter(
+            array_keys($replace),
+            static fn (mixed $package): bool => is_string($package) && str_starts_with($package, 'illuminate/'),
+        ));
+
+        self::assertSame($expected, IlluminateCompatibilityMap::packagesForMajor($major));
+    }
+
+    /** @return iterable<string, array{int}> */
+    public static function illuminateMajorProvider(): iterable
+    {
+        yield 'Laravel 11' => [11];
+        yield 'Laravel 12' => [12];
+        yield 'Laravel 13' => [13];
     }
 
     public function test_illuminate_map_matches_real_framework_replace_components(): void

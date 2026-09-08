@@ -167,6 +167,19 @@ final class ConstraintPlanner
             );
         }
 
+        if (! $this->isValidConstraint($currentConstraint)) {
+            return new DependencyDecision(
+                $package,
+                $section,
+                $currentConstraint,
+                null,
+                DependencyDecision::ACTION_UNKNOWN,
+                sprintf('malformed Composer constraint "%s" — verify manually', $currentConstraint),
+                $installed,
+                $installedSource,
+            );
+        }
+
         if ($this->isCompatible($package, $minimum, $currentConstraint)) {
             return new DependencyDecision(
                 $package,
@@ -260,6 +273,17 @@ final class ConstraintPlanner
                 && Intervals::isSubsetOf($rightIntervals, $leftIntervals);
         } catch (\UnexpectedValueException) {
             return preg_replace('/\s+/', ' ', trim($left)) === preg_replace('/\s+/', ' ', trim($right));
+        }
+    }
+
+    private function isValidConstraint(string $constraint): bool
+    {
+        try {
+            (new VersionParser)->parseConstraints($constraint);
+
+            return true;
+        } catch (\UnexpectedValueException) {
+            return false;
         }
     }
 
