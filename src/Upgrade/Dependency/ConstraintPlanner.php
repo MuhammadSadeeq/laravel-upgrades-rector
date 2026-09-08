@@ -69,7 +69,10 @@ final class ConstraintPlanner
     public function effectiveConstraintPolicy(array $manifest, ?string $constraintPolicy = null): string
     {
         if ($constraintPolicy === null || trim($constraintPolicy) === '') {
-            return ($manifest['type'] ?? null) === 'library' ? 'widen' : 'replace';
+            $type = $manifest['type'] ?? null;
+            $isLibrary = $type === null || (is_string($type) && trim($type) === '') || $type === 'library';
+
+            return $isLibrary ? 'widen' : 'replace';
         }
 
         $constraintPolicy = trim($constraintPolicy);

@@ -146,6 +146,7 @@ JSON
     {
         $this->writeComposerJson(<<<'JSON'
 {
+    "type": "project",
     "require": {
         "laravel/passport": "^11.0"
     }

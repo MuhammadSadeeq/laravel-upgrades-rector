@@ -92,7 +92,6 @@ final class ConstraintPlannerTest extends TestCase
     public function test_spatie_shaped_library_manifest_plans_first_party_illuminate_components(): void
     {
         $manifest = [
-            'type' => 'library',
             'require' => [
                 'illuminate/auth' => '^12.0',
                 'illuminate/container' => '^12.0',
@@ -101,6 +100,7 @@ final class ConstraintPlannerTest extends TestCase
             ],
         ];
 
+        self::assertSame('widen', $this->planner->effectiveConstraintPolicy($manifest));
         $decisions = $this->byName($this->planner->planAll(13, $manifest, []));
 
         foreach (['illuminate/auth', 'illuminate/container', 'illuminate/contracts', 'illuminate/database'] as $package) {
@@ -140,6 +140,20 @@ final class ConstraintPlannerTest extends TestCase
         self::assertSame(DependencyDecision::ACTION_BUMP, $decision->action);
         self::assertSame('^13.0', $decision->proposed);
         self::assertSame('replace', $this->planner->effectiveConstraintPolicy($manifest, 'replace'));
+    }
+
+    public function test_explicit_project_manifest_keeps_replace_as_the_default(): void
+    {
+        $manifest = [
+            'type' => 'project',
+            'require' => ['illuminate/contracts' => '^12.0'],
+        ];
+
+        $decision = $this->byName($this->planner->planAll(13, $manifest, []))['illuminate/contracts'];
+
+        self::assertSame('replace', $this->planner->effectiveConstraintPolicy($manifest));
+        self::assertSame(DependencyDecision::ACTION_BUMP, $decision->action);
+        self::assertSame('^13.0', $decision->proposed);
     }
 
     public function test_explicit_widen_applies_to_an_application_manifest(): void
@@ -193,14 +207,24 @@ final class ConstraintPlannerTest extends TestCase
     #[DataProvider('illuminateMajorProvider')]
     public function test_illuminate_map_matches_every_framework_replace_component(int $major): void
     {
-        $frameworkComposerPath = dirname(__DIR__, 3).sprintf('/tests/env/laravel-%d/vendor/laravel/framework/composer.json', $major);
+        $lockPath = dirname(__DIR__, 3).sprintf('/tests/env/laravel-%d/composer.lock', $major);
+        self::assertFileExists($lockPath);
+        $lock = json_decode((string) file_get_contents($lockPath), true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($lock['packages'] ?? null);
+        $packages = $lock['packages'];
+        $framework = null;
 
-        if (! is_file($frameworkComposerPath)) {
-            self::markTestSkipped(sprintf('Laravel %d framework fixture is not installed.', $major));
+        foreach ($packages as $package) {
+            if (is_array($package) && ($package['name'] ?? null) === 'laravel/framework') {
+                $framework = $package;
+
+                break;
+            }
         }
 
-        $frameworkComposer = json_decode((string) file_get_contents($frameworkComposerPath), true, 512, JSON_THROW_ON_ERROR);
-        $replace = is_array($frameworkComposer['replace'] ?? null) ? $frameworkComposer['replace'] : [];
+        self::assertIsArray($framework);
+        self::assertIsArray($framework['replace'] ?? null);
+        $replace = $framework['replace'];
         $expected = array_values(array_filter(
             array_keys($replace),
             static fn (mixed $package): bool => is_string($package) && str_starts_with($package, 'illuminate/'),
@@ -220,6 +244,7 @@ final class ConstraintPlannerTest extends TestCase
     public function test_illuminate_map_matches_real_framework_replace_components(): void
     {
         $manifest = [
+            'type' => 'project',
             'require' => [
                 'illuminate/image' => '^12.0',
                 'illuminate/json-schema' => '^12.0',
@@ -242,7 +267,7 @@ final class ConstraintPlannerTest extends TestCase
     {
         $decision = $this->byName($this->planner->planAll(
             11,
-            ['require' => ['livewire/livewire' => '^2.0']],
+            ['type' => 'project', 'require' => ['livewire/livewire' => '^2.0']],
             ['livewire/livewire' => ['name' => 'livewire/livewire', 'version' => 'v2.12.0']],
         ))['livewire/livewire'];
 
@@ -256,12 +281,12 @@ final class ConstraintPlannerTest extends TestCase
     {
         $lockDecision = $this->byName($this->planner->planAll(
             11,
-            ['require' => ['livewire/livewire' => '^2.0']],
+            ['type' => 'project', 'require' => ['livewire/livewire' => '^2.0']],
             ['livewire/livewire' => ['name' => 'livewire/livewire', 'version' => 'v2.12.0', '_source' => 'lock']],
         ))['livewire/livewire'];
         $installedDecision = $this->byName($this->planner->planAll(
             11,
-            ['require' => ['livewire/livewire' => '^2.0']],
+            ['type' => 'project', 'require' => ['livewire/livewire' => '^2.0']],
             ['livewire/livewire' => ['name' => 'livewire/livewire', 'version' => 'v2.12.0', '_source' => 'installed']],
         ))['livewire/livewire'];
 
@@ -273,6 +298,7 @@ final class ConstraintPlannerTest extends TestCase
     public function test_require_dev_package_is_bumped_in_section(): void
     {
         $manifest = [
+            'type' => 'project',
             'require' => ['laravel/framework' => '^10.10'],
             'require-dev' => ['pestphp/pest' => '^1.22'],
         ];
@@ -333,7 +359,7 @@ final class ConstraintPlannerTest extends TestCase
 
     private function decisionFor(string $package, string $constraint, int $targetMajor): DependencyDecision
     {
-        $manifest = ['require' => [$package => $constraint]];
+        $manifest = ['type' => 'project', 'require' => [$package => $constraint]];
 
         foreach ($this->planner->planAll($targetMajor, $manifest, []) as $decision) {
             if ($decision->package === $package) {

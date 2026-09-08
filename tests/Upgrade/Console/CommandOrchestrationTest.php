@@ -12,6 +12,9 @@ use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\ProjectVersionDetector;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\SingleStepRuntimeInterface;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\UpgradeRuntimeFactory;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\UpgradeRuntimeInterface;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\CompatibilityMatrix;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\ConstraintPlanner;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\DependencyDecision;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Git\GitCheckpointService;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Journal\StateStore;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradeObserver;
@@ -23,6 +26,7 @@ use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\StepInterface;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\StepResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\UpgradeContext;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\SupportPolicy;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Tester\CommandTester;
 
@@ -323,6 +327,83 @@ final class CommandOrchestrationTest extends TestCase
         self::assertFalse($stateOptions['noTests'] ?? null);
     }
 
+    #[DataProvider('constraintPolicyResumeProvider')]
+    public function test_continue_recomputes_or_resumes_the_constraint_policy(
+        ?string $requestedPolicy,
+        string $expectedPolicy,
+        string $expectedConstraint,
+        bool $isPersisted,
+    ): void {
+        file_put_contents($this->directory.'/composer.json', json_encode([
+            'require' => ['illuminate/contracts' => '^12.0'],
+        ], JSON_THROW_ON_ERROR));
+        $captures = [];
+        $dependencyAttempts = 0;
+        $runtime = new UpgradeRuntimeFactory(
+            stepFactory: function (
+                ProcessRunner $processRunner,
+                BinaryResolver $binaryResolver,
+                GitCheckpointService $git,
+            ) use (&$captures, &$dependencyAttempts): array {
+                unset($processRunner, $binaryResolver, $git);
+                $steps = [];
+
+                foreach (UpgradePlan::canonicalStepNames() as $name) {
+                    $steps[] = new ConstraintPolicyCaptureStep($name, $captures, $dependencyAttempts);
+                }
+
+                return $steps;
+            },
+        );
+        $plan = new UpgradePlan(12, 13);
+        $options = [
+            'constraintPolicy' => $requestedPolicy,
+            'noGit' => true,
+        ];
+
+        $initial = $runtime->run($plan, $this->directory, $options);
+        self::assertFalse($initial->success, $initial->failureMessage);
+        $store = new StateStore($this->directory);
+        $state = $store->load();
+        self::assertIsArray($state);
+        $stateOptions = $state['options'] ?? null;
+        self::assertIsArray($stateOptions);
+
+        if ($isPersisted) {
+            self::assertSame($requestedPolicy, $stateOptions['constraintPolicy'] ?? null);
+        } else {
+            self::assertArrayNotHasKey('constraintPolicy', $stateOptions);
+        }
+
+        $continue = new CommandTester(new ContinueCommand($runtime));
+        self::assertSame(0, $continue->execute([
+            '--working-dir' => $this->directory,
+            '--no-interaction' => true,
+            '--no-git' => true,
+        ]), $continue->getDisplay());
+        self::assertCount(2, $captures);
+        self::assertSame($expectedPolicy, $captures[0]['policy']);
+        self::assertSame($expectedPolicy, $captures[1]['policy']);
+        self::assertSame($expectedConstraint, $captures[0]['proposed']);
+        self::assertSame($expectedConstraint, $captures[1]['proposed']);
+
+        foreach ($captures as $capture) {
+            if ($isPersisted) {
+                self::assertSame($requestedPolicy, $capture['options']['constraintPolicy'] ?? null);
+            } else {
+                self::assertArrayNotHasKey('constraintPolicy', $capture['options']);
+            }
+        }
+    }
+
+    /** @return iterable<string, array{?string, string, string, bool}> */
+    public static function constraintPolicyResumeProvider(): iterable
+    {
+        yield 'implicit Composer library default' => [null, 'widen', '^12.0 || ^13.0', false];
+        yield 'explicit replace' => ['replace', 'replace', '^13.0', true];
+        yield 'explicit widen' => ['widen', 'widen', '^12.0 || ^13.0', true];
+    }
+
     private function removeDirectory(string $directory): void
     {
         if (! is_dir($directory)) {
@@ -416,5 +497,74 @@ final class PlanNoOpStep implements StepInterface
     public function execute(UpgradeContext $context): StepResult
     {
         return StepResult::successful(message: $this->stepName.' previewed');
+    }
+}
+
+/** @internal */
+final class ConstraintPolicyCaptureStep implements StepInterface
+{
+    /** @var list<array{options: array<string, mixed>, policy: string, proposed: ?string}> */
+    private array $captures;
+
+    private int $dependencyAttempts;
+
+    /**
+     * @param  list<array{options: array<string, mixed>, policy: string, proposed: ?string}>  $captures
+     */
+    public function __construct(
+        private readonly string $stepName,
+        array &$captures,
+        int &$dependencyAttempts,
+    ) {
+        $this->captures = &$captures;
+        $this->dependencyAttempts = &$dependencyAttempts;
+    }
+
+    public function name(): string
+    {
+        return $this->stepName;
+    }
+
+    public function execute(UpgradeContext $context): StepResult
+    {
+        if ($this->stepName !== 'dependencies') {
+            return StepResult::successful(message: $this->stepName.' previewed');
+        }
+
+        $manifest = json_decode(
+            (string) file_get_contents($context->workingDirectory.'/composer.json'),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+
+        if (! is_array($manifest)) {
+            throw new \RuntimeException('The test manifest must decode to an array.');
+        }
+
+        $planner = new ConstraintPlanner(
+            new CompatibilityMatrix(dirname(__DIR__, 3).'/resources/compat/packages.json'),
+            dirname(__DIR__, 3).'/resources/compat/removals.json',
+        );
+        $requestedPolicy = $context->option('constraintPolicy');
+        $requestedPolicy = is_string($requestedPolicy) ? $requestedPolicy : null;
+        $decisions = $planner->planAll($context->toMajor(), $manifest, [], $requestedPolicy);
+        $decision = $decisions[0] ?? null;
+
+        if (! $decision instanceof DependencyDecision) {
+            throw new \RuntimeException('The test manifest must produce a dependency decision.');
+        }
+
+        $this->captures[] = [
+            'options' => $context->options,
+            'policy' => $planner->effectiveConstraintPolicy($manifest, $requestedPolicy),
+            'proposed' => $decision->proposed,
+        ];
+
+        if ($this->dependencyAttempts++ === 0) {
+            return StepResult::failed('Pause before dependency completion.', exitCode: 3);
+        }
+
+        return StepResult::successful(message: 'Dependencies resumed.');
     }
 }

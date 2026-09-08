@@ -28,6 +28,7 @@ final class DependencyPackageGuideIntegrationTest extends TestCase
         $this->directory = sys_get_temp_dir().'/dependency-guides-'.bin2hex(random_bytes(5));
         mkdir($this->directory, 0777, true);
         file_put_contents($this->directory.'/composer.json', json_encode([
+            'type' => 'project',
             'require' => [
                 'laravel/framework' => '^10.0',
                 'livewire/livewire' => '^2.0',
