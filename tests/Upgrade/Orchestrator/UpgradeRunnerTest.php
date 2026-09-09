@@ -366,6 +366,37 @@ final class UpgradeRunnerTest extends TestCase
         self::assertSame('dependencies', $resolvedFinding['resolvedStep'] ?? null);
         self::assertStringContainsString('None identified.', $markdown);
         self::assertStringNotContainsString('Dependency solver blocked the proposal.', $markdown);
+
+        file_put_contents(
+            $this->workingDirectory.'/.laravel-upgrade/findings.jsonl',
+            json_encode([
+                'id' => 'dependency-blocker',
+                'ruleId' => 'laravelUpgrade.dependencySolver',
+                'severity' => 'high',
+                'laravelVersion' => 11,
+                'message' => 'Dependency solver blocked the proposal.',
+                'action' => 'Resolve the dependency blocker.',
+                'guideUrl' => 'https://getcomposer.org/doc/03-cli.md#prohibits',
+            ], JSON_THROW_ON_ERROR)."\n",
+        );
+        $report->generate(new UpgradeContext(
+            $this->workingDirectory,
+            new UpgradePlan(10, 11),
+            $report->runIdFor($this->workingDirectory, 'run-1'),
+        ));
+
+        $contents = file_get_contents($this->workingDirectory.'/.laravel-upgrade/report.json');
+        $markdown = file_get_contents($this->workingDirectory.'/UPGRADE-REPORT.md');
+        self::assertIsString($contents);
+        self::assertIsString($markdown);
+        $reloadedReport = json_decode($contents, true);
+        self::assertIsArray($reloadedReport);
+        self::assertSame([], $reloadedReport['findings'] ?? null);
+        $reloadedResolvedFindings = $reloadedReport['resolvedFindings'] ?? [];
+        self::assertIsArray($reloadedResolvedFindings);
+        self::assertCount(1, $reloadedResolvedFindings);
+        self::assertStringContainsString('None identified.', $markdown);
+        self::assertStringNotContainsString('Dependency solver blocked the proposal.', $markdown);
     }
 
     public function test_report_update_failure_does_not_hide_step_failure_or_exit_code(): void

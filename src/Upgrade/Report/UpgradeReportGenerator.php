@@ -90,13 +90,9 @@ final class UpgradeReportGenerator
                 $execution->transition,
                 $execution->step,
             );
-            $report['findings'] = $this->removeResolvedFindings(
-                $this->arrayValue($report, 'findings'),
-                $resolvedFindings,
-                $this->arrayValue($report, 'steps'),
-            );
         }
 
+        $report = $this->filterResolvedFindings($report);
         $report = $this->deriveSections($report);
 
         if ($execution->result->isFailed()) {
@@ -134,6 +130,7 @@ final class UpgradeReportGenerator
             $this->arrayValue($report, 'findings'),
             $this->readJsonl($directory.'/findings.jsonl'),
         );
+        $report = $this->filterResolvedFindings($report);
         $report = $this->deriveSections($report);
         $report['finishedAt'] = $context->toMajor() === $context->targetMajor()
             ? $this->timestamp()
@@ -159,6 +156,7 @@ final class UpgradeReportGenerator
         $workingDirectory = realpath($workingDirectory) ?: $workingDirectory;
         $path = rtrim($workingDirectory, '/\\').'/.laravel-upgrade/report.json';
         $report = $this->loadCanonical($path);
+        $report = $this->filterResolvedFindings($report);
         $markdown = rtrim($workingDirectory, '/\\').'/UPGRADE-REPORT.md';
         $this->atomicWrite($markdown, function (string $temporaryPath) use ($report): void {
             $this->writer->writeMarkdownReport($report, $temporaryPath);
@@ -685,6 +683,32 @@ final class UpgradeReportGenerator
         }
 
         return $remaining;
+    }
+
+    /** @param array<string, mixed> $report
+     * @return array<string, mixed>
+     */
+    private function filterResolvedFindings(array $report): array
+    {
+        $resolvedFindings = [];
+
+        foreach ($this->arrayValue($report, 'resolvedFindings') as $finding) {
+            if (is_array($finding)) {
+                $resolvedFindings[] = $this->stringKeyArray($finding);
+            }
+        }
+
+        if ($resolvedFindings === []) {
+            return $report;
+        }
+
+        $report['findings'] = $this->removeResolvedFindings(
+            $this->arrayValue($report, 'findings'),
+            $resolvedFindings,
+            $this->arrayValue($report, 'steps'),
+        );
+
+        return $report;
     }
 
     /** @param array<string, mixed> $entry */
