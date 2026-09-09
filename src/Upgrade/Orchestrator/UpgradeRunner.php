@@ -175,7 +175,12 @@ final class UpgradeRunner
                         result: $reportFailure,
                     );
                     $results[] = $failedExecution;
-                    $this->stateStore->recordFailedStep($plan, $stepName, $reportFailure->message);
+                    $this->stateStore->recordFailedStep(
+                        $plan,
+                        $stepName,
+                        $reportFailure->message,
+                        $reportFailure->changedFiles,
+                    );
                     $this->notifyStepFailed($transition, $stepName, $context, $reportFailure);
 
                     return UpgradeRunResult::failed(
@@ -284,7 +289,12 @@ final class UpgradeRunner
                         $results[array_key_last($results)] = $execution;
                     }
 
-                    $this->stateStore->recordFailedStep($plan, $stepName, $result->message);
+                    $this->stateStore->recordFailedStep(
+                        $plan,
+                        $stepName,
+                        $result->message,
+                        $result->changedFiles,
+                    );
                     $this->notifyStepFailed($transition, $stepName, $context, $result);
 
                     return UpgradeRunResult::failed(
@@ -314,6 +324,7 @@ final class UpgradeRunner
                             : 'Git checkpoint failed: '.$checkpoint->message;
                         $result = StepResult::failed(
                             message: $checkpointMessage,
+                            changedFiles: $result->changedFiles,
                             data: $checkpoint === null ? ['check' => 'git-checkpoint'] : ['git' => $checkpoint->data],
                             exitCode: $checkpoint === null ? 1 : ($checkpoint->exitCode ?? 1),
                         );
@@ -340,7 +351,12 @@ final class UpgradeRunner
                             $results[array_key_last($results)] = $execution;
                         }
 
-                        $this->stateStore->recordFailedStep($plan, $stepName, $result->message);
+                        $this->stateStore->recordFailedStep(
+                            $plan,
+                            $stepName,
+                            $result->message,
+                            $result->changedFiles,
+                        );
                         $this->notifyStepFailed($transition, $stepName, $context, $result);
 
                         return UpgradeRunResult::failed(
@@ -377,7 +393,12 @@ final class UpgradeRunner
                         result: $reportFailure,
                     );
                     $results[array_key_last($results)] = $execution;
-                    $this->stateStore->recordFailedStep($plan, $stepName, $reportFailure->message);
+                    $this->stateStore->recordFailedStep(
+                        $plan,
+                        $stepName,
+                        $reportFailure->message,
+                        $reportFailure->changedFiles,
+                    );
                     $this->notifyStepFailed($transition, $stepName, $context, $reportFailure);
 
                     return UpgradeRunResult::failed(

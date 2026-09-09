@@ -365,7 +365,7 @@ final class StateStore
         )));
         $state['findingsCount'] = $this->findingsCount($state) + $findingsCount;
         $state['status'] = self::STATUS_RUNNING;
-        unset($state['failedStep'], $state['failureMessage']);
+        unset($state['failedStep'], $state['failedStepChangedFiles'], $state['failureMessage']);
         $this->touch($state);
 
         [, $transitionTarget] = $this->parseTransition($transition);
@@ -403,15 +403,41 @@ final class StateStore
     /**
      * Record a failed step while leaving the journal available for continue.
      *
+     * Failed-step files are kept separately from the aggregate changed-file
+     * list so a resumed attempt can retain this step's proposal without
+     * attributing earlier-step files to its report entry.
+     *
+     * @param  list<string>  $changedFiles
      * @return array<string, mixed>
      */
-    public function recordFailedStep(UpgradePlan $plan, string $step, string $message = ''): array
-    {
+    public function recordFailedStep(
+        UpgradePlan $plan,
+        string $step,
+        string $message = '',
+        array $changedFiles = [],
+    ): array {
         $state = $this->requireState($plan);
         $this->assertCanonicalStep($plan, $step);
+
+        foreach ($changedFiles as $changedFile) {
+            if (! is_string($changedFile)) {
+                throw new RuntimeException('A changed file path must be a string.');
+            }
+        }
+
+        $previousStepFiles = $state['failedStep'] ?? null;
+        $previousStepFiles = $previousStepFiles === $step
+            ? $this->failedStepChangedFiles($state)
+            : [];
+        $failedStepFiles = array_values(array_unique(array_merge($previousStepFiles, $changedFiles)));
         $state['status'] = self::STATUS_FAILED;
         $state['failedStep'] = $step;
+        $state['failedStepChangedFiles'] = $failedStepFiles;
         $state['failureMessage'] = $message;
+        $state['changedFiles'] = array_values(array_unique(array_merge(
+            $this->changedFiles($state),
+            $changedFiles,
+        )));
         $this->touch($state);
         $this->persist($state);
 
@@ -576,6 +602,11 @@ final class StateStore
             return false;
         }
 
+        if (array_key_exists('failedStepChangedFiles', $state)
+            && ! self::isStringList($state['failedStepChangedFiles'])) {
+            return false;
+        }
+
         if (array_key_exists('options', $state)
             && (! is_array($state['options']) || ! self::isSafeOptionList(array_values($state['options'])))) {
             return false;
@@ -725,6 +756,46 @@ final class StateStore
         }
 
         return $files;
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     * @return list<string>
+     */
+    private function failedStepChangedFiles(array $state): array
+    {
+        $changedFiles = $state['failedStepChangedFiles'] ?? [];
+
+        if (! is_array($changedFiles)) {
+            throw new RuntimeException('The upgrade journal has invalid failed-step changed files.');
+        }
+
+        $files = [];
+
+        foreach ($changedFiles as $changedFile) {
+            if (! is_string($changedFile)) {
+                throw new RuntimeException('The upgrade journal has invalid failed-step changed files.');
+            }
+
+            $files[] = $changedFile;
+        }
+
+        return $files;
+    }
+
+    private static function isStringList(mixed $value): bool
+    {
+        if (! is_array($value)) {
+            return false;
+        }
+
+        foreach ($value as $key => $item) {
+            if (! is_int($key) || ! is_string($item)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**

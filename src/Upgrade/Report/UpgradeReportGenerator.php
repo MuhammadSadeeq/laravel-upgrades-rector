@@ -48,10 +48,15 @@ final class UpgradeReportGenerator
                 continue;
             }
 
-            $existingIdentity = $this->stringValue($existing['transition'] ?? null)."\0".$this->stringValue($existing['name'] ?? ($existing['step'] ?? null));
+            $existingEntry = $this->stringKeyArray($existing);
+
+            $existingIdentity = $this->stringValue($existingEntry['transition'] ?? null)."\0".$this->stringValue($existingEntry['name'] ?? ($existingEntry['step'] ?? null));
 
             if ($existingIdentity === $identity) {
-                $entries[$index] = $entry;
+                $entries[$index] = ($existingEntry['status'] ?? null) === 'failed'
+                    && ($entry['status'] ?? null) === 'failed'
+                    ? $this->mergeStepEntry($existingEntry, $entry)
+                    : $entry;
                 $replaced = true;
                 break;
             }
@@ -400,6 +405,122 @@ final class UpgradeReportGenerator
             'recordedAt' => $this->timestamp(),
             'data' => $data,
         ];
+    }
+
+    /**
+     * Preserve recovery metadata when a resumed attempt replaces a failed
+     * entry for the same transition and step. Files are intentionally merged
+     * only within that identity so earlier-step changes are not attributed to
+     * the failed step.
+     *
+     * @param  array<string, mixed>  $existing
+     * @param  array<string, mixed>  $entry
+     * @return array<string, mixed>
+     */
+    private function mergeStepEntry(array $existing, array $entry): array
+    {
+        $entry['changedFiles'] = $this->mergeStringLists(
+            $existing['changedFiles'] ?? [],
+            $entry['changedFiles'] ?? [],
+        );
+
+        $existingData = $existing['data'] ?? [];
+        $entryData = $entry['data'] ?? [];
+
+        if (is_array($existingData) && is_array($entryData)) {
+            foreach ($existingData as $key => $value) {
+                if (! is_string($key)) {
+                    continue;
+                }
+
+                if (! array_key_exists($key, $entryData)) {
+                    $entryData[$key] = $value;
+
+                    continue;
+                }
+
+                if (in_array($key, ['findings', 'processes'], true)
+                    && is_array($value)
+                    && is_array($entryData[$key])) {
+                    $entryData[$key] = $this->mergeListValues($value, $entryData[$key]);
+
+                    continue;
+                }
+
+                if (in_array($key, ['git', 'gitRecovery'], true)
+                    && is_array($value)
+                    && is_array($entryData[$key])) {
+                    $entryData[$key] = array_replace($value, $entryData[$key]);
+                }
+            }
+
+            $entry['data'] = $entryData;
+        }
+
+        $existingCommit = $existing['commit'] ?? null;
+
+        if (($entry['commit'] ?? null) === null && is_string($existingCommit) && $existingCommit !== '') {
+            $entry['commit'] = $existingCommit;
+        }
+
+        if (is_int($existing['findingsCount'] ?? null) && is_int($entry['findingsCount'] ?? null)) {
+            $entry['findingsCount'] = max($existing['findingsCount'], $entry['findingsCount']);
+        }
+
+        return $entry;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function mergeStringLists(mixed $existing, mixed $current): array
+    {
+        $values = [];
+
+        foreach ([$existing, $current] as $list) {
+            if (! is_array($list)) {
+                continue;
+            }
+
+            foreach ($list as $value) {
+                if (is_string($value) && ! in_array($value, $values, true)) {
+                    $values[] = $value;
+                }
+            }
+        }
+
+        return $values;
+    }
+
+    /**
+     * @param  array<mixed>  $existing
+     * @param  array<mixed>  $current
+     * @return list<mixed>
+     */
+    private function mergeListValues(array $existing, array $current): array
+    {
+        $merged = [];
+        $seen = [];
+
+        foreach (array_merge($existing, $current) as $value) {
+            try {
+                $key = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+            } catch (JsonException) {
+                $key = null;
+            }
+
+            if (is_string($key)) {
+                if (isset($seen[$key])) {
+                    continue;
+                }
+
+                $seen[$key] = true;
+            }
+
+            $merged[] = $value;
+        }
+
+        return $merged;
     }
 
     /** @param array<string, mixed> $entry */
