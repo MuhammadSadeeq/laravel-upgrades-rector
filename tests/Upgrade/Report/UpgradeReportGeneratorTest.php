@@ -339,7 +339,7 @@ final class UpgradeReportGeneratorTest extends TestCase
         self::assertStringNotContainsString('None identified.', $markdown);
     }
 
-    public function test_report_projects_valid_nested_process_commands_and_ignores_malformed_argv(): void
+    public function test_report_projects_valid_nested_process_commands_and_ignores_empty_or_malformed_argv(): void
     {
         mkdir($this->directory.'/.laravel-upgrade', 0777, true);
         $context = new UpgradeContext(
@@ -357,6 +357,10 @@ final class UpgradeReportGeneratorTest extends TestCase
                 message: 'Composer solver dry-run failed.',
                 data: [
                     'processes' => [
+                        [
+                            'command' => [],
+                            'exitCode' => 0,
+                        ],
                         [
                             'command' => ['/usr/local/bin/composer', 'validate', '--strict', '--no-check-lock'],
                             'exitCode' => 0,
@@ -409,6 +413,49 @@ final class UpgradeReportGeneratorTest extends TestCase
         $thirdCommand = $commands[2] ?? null;
         self::assertIsArray($thirdCommand);
         self::assertSame('php artisan about', $thirdCommand['cmd'] ?? null);
+    }
+
+    public function test_successful_preflight_composer_version_survives_failed_step_and_report_reload(): void
+    {
+        mkdir($this->directory.'/.laravel-upgrade', 0777, true);
+        $context = new UpgradeContext(
+            $this->directory,
+            new UpgradePlan(10, 11),
+            'composer-metadata-run',
+        );
+        $generator = new UpgradeReportGenerator;
+
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'preflight',
+            StepResult::successful(data: [
+                'composer' => '2.6.0',
+                'php' => '8.4.16',
+            ]),
+        ));
+
+        self::assertSame('2.6.0', $this->reportProjectComposer());
+
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'dependencies',
+            StepResult::failed(
+                message: 'Composer solver dry-run failed.',
+                data: ['solverFailure' => true],
+                exitCode: 3,
+            ),
+        ));
+
+        self::assertSame('2.6.0', $this->reportProjectComposer());
+
+        $reloaded = new UpgradeReportGenerator;
+        $reloaded->generate($context);
+
+        self::assertSame('2.6.0', $this->reportProjectComposer());
     }
 
     public function test_report_identity_preserves_metadata_variants_and_collapses_exact_duplicates(): void
@@ -512,6 +559,20 @@ final class UpgradeReportGeneratorTest extends TestCase
         $this->expectException(RuntimeException::class);
 
         (new ReportWriter)->writeJson([], [], $this->directory);
+    }
+
+    private function reportProjectComposer(): string
+    {
+        $contents = file_get_contents($this->directory.'/.laravel-upgrade/report.json');
+        self::assertIsString($contents);
+        $report = json_decode($contents, true);
+        self::assertIsArray($report);
+        $project = $report['project'] ?? null;
+        self::assertIsArray($project);
+        $composer = $project['composer'] ?? null;
+        self::assertIsString($composer);
+
+        return $composer;
     }
 
     private function removeDirectory(string $directory): void

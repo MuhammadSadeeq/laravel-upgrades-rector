@@ -75,6 +75,7 @@ final class UpgradeReportGenerator
         }
 
         $report['steps'] = $this->orderSteps($entries, $context);
+        $report = $this->recordComposerVersion($report, $execution, $entry);
         $report['findings'] = $this->mergeFindings(
             $this->arrayValue($report, 'findings'),
             $this->readJsonl($directory.'/findings.jsonl'),
@@ -92,7 +93,7 @@ final class UpgradeReportGenerator
             $report['findings'] = $this->removeResolvedFindings(
                 $this->arrayValue($report, 'findings'),
                 $resolvedFindings,
-                $report['steps'],
+                $this->arrayValue($report, 'steps'),
             );
         }
 
@@ -404,6 +405,43 @@ final class UpgradeReportGenerator
         }
 
         return $ordered;
+    }
+
+    /**
+     * Capture the Composer version from the successful preflight result once.
+     * Later steps and resumed report writes preserve the existing project
+     * metadata loaded from the canonical report.
+     *
+     * @param  array<string, mixed>  $report
+     * @param  array<string, mixed>  $entry
+     * @return array<string, mixed>
+     */
+    private function recordComposerVersion(
+        array $report,
+        StepExecutionResult $execution,
+        array $entry,
+    ): array {
+        if ($execution->step !== 'preflight' || ! $execution->result->isSuccessful()) {
+            return $report;
+        }
+
+        $data = $entry['data'] ?? null;
+        $composer = is_array($data) ? ($data['composer'] ?? null) : null;
+
+        if (! is_string($composer) || trim($composer) === '') {
+            return $report;
+        }
+
+        $project = $report['project'] ?? null;
+
+        if (! is_array($project)) {
+            return $report;
+        }
+
+        $project['composer'] = $composer;
+        $report['project'] = $project;
+
+        return $report;
     }
 
     /** @return array<string, mixed> */
@@ -1037,7 +1075,10 @@ final class UpgradeReportGenerator
     {
         $command = $value['command'] ?? null;
 
-        if (is_array($command) && array_is_list($command) && array_filter($command, 'is_string') === $command) {
+        if (is_array($command)
+            && $command !== []
+            && array_is_list($command)
+            && array_filter($command, 'is_string') === $command) {
             $commands[] = [
                 'cmd' => implode(' ', $command),
                 'argv' => $command,
