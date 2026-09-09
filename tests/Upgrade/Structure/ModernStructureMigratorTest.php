@@ -59,6 +59,12 @@ final class ModernStructureMigratorTest extends TestCase
         self::assertStringContainsString('App\\Providers\\AppServiceProvider::class', $providers);
         self::assertStringNotContainsString('CreatesApplication', $testCase);
 
+        foreach (['app/Providers/AppServiceProvider.php', 'bootstrap/app.php', 'config/app.php'] as $relative) {
+            $contents = file_get_contents($this->directory.'/'.$relative);
+            self::assertIsString($contents);
+            self::assertDoesNotMatchRegularExpression('/(?m)[ \t]+$/', $contents, $relative.' contains trailing whitespace.');
+        }
+
         $parser = (new ParserFactory)->createForNewestSupportedVersion();
         self::assertNotNull($parser->parse($bootstrap));
         self::assertNotNull($parser->parse($provider));
