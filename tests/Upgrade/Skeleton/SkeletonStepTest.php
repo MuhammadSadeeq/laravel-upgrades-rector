@@ -12,6 +12,7 @@ use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Skeleton\SkeletonRepository;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Skeleton\SkeletonStep;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\SkeletonSyncStep;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\UpgradeContext;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class SkeletonStepTest extends TestCase
@@ -214,6 +215,84 @@ final class SkeletonStepTest extends TestCase
             static fn ($finding): string => $finding->ruleId,
             $collector->all(),
         ));
+    }
+
+    /** @param array{0: int, 1: int} $transition */
+    #[DataProvider('supportedTransitions')]
+    public function test_repository_maintenance_files_are_never_copied_for_any_supported_transition(array $transition): void
+    {
+        [$fromMajor, $targetMajor] = $transition;
+        $root = $this->tmpDir.'/repository-files-'.$fromMajor.'-'.$targetMajor;
+        mkdir($root.'/'.$fromMajor, 0777, true);
+        mkdir($root.'/'.$targetMajor, 0777, true);
+        file_put_contents($root.'/MANIFEST.json', json_encode([
+            (string) $fromMajor => ['complete' => true],
+            (string) $targetMajor => ['complete' => true],
+        ], JSON_THROW_ON_ERROR));
+
+        $maintenance = [
+            'CHANGELOG.md',
+            'AGENTS.md',
+            '.npmrc',
+            '.github/dependabot.yml',
+            '.github/workflows/ci.yml',
+        ];
+
+        foreach ($maintenance as $relative) {
+            $fromContents = 'from '.$relative."\n";
+            $targetContents = 'target '.$relative."\n";
+            $this->writeRelative($root.'/'.$fromMajor, $relative, $fromContents);
+            $this->writeRelative($root.'/'.$targetMajor, $relative, $targetContents);
+            $this->writeRelative($this->tmpDir, $relative, 'project '.$relative."\n");
+        }
+
+        $removedMaintenance = '.github/workflows/removed-'.$fromMajor.'.yml';
+        $this->writeRelative($root.'/'.$fromMajor, $removedMaintenance, 'removed workflow\n');
+        $this->writeRelative($this->tmpDir, $removedMaintenance, 'project removed workflow\n');
+
+        $newMaintenance = '.github/workflows/new-'.$targetMajor.'.yml';
+        $this->writeRelative($root.'/'.$targetMajor, $newMaintenance, 'new workflow\n');
+
+        $renamedMaintenance = 'CLAUDE.md';
+        $renamedTarget = 'docs/CLAUDE.md';
+        $this->writeRelative($root.'/'.$fromMajor, $renamedMaintenance, 'renamed repository file\n');
+        $this->writeRelative($root.'/'.$targetMajor, $renamedTarget, 'renamed repository file\n');
+        $this->writeRelative($this->tmpDir, $renamedMaintenance, "project renamed repository file\n");
+
+        $legitimateModified = 'public/index.php';
+        $this->writeRelative($root.'/'.$fromMajor, $legitimateModified, "<?php\n// from\n");
+        $this->writeRelative($root.'/'.$targetMajor, $legitimateModified, "<?php\n// target\n");
+        $this->writeRelative($this->tmpDir, $legitimateModified, "<?php\n// from\n");
+
+        $result = (new SkeletonStep(new SkeletonRepository($root)))->syncProject(
+            $this->tmpDir,
+            $fromMajor,
+            $targetMajor,
+        );
+
+        foreach ($maintenance as $relative) {
+            self::assertSame('project '.$relative."\n", file_get_contents($this->tmpDir.'/'.$relative));
+        }
+
+        self::assertFileDoesNotExist($this->tmpDir.'/'.$newMaintenance);
+        self::assertNotContains($newMaintenance, $result['changed']);
+        self::assertNotContains($newMaintenance, $result['added']);
+        self::assertNotContains($removedMaintenance, $result['removed']);
+        self::assertNotContains('CHANGELOG.md', $result['modified']);
+        self::assertNotContains('.github/workflows/ci.yml', $result['modified']);
+        self::assertArrayNotHasKey($renamedMaintenance, $result['renamed']);
+        self::assertNotContains($renamedTarget, $result['renamed']);
+        self::assertContains($legitimateModified, $result['modified']);
+    }
+
+    /**
+     * @return iterable<string, array{array{0: int, 1: int}}>
+     */
+    public static function supportedTransitions(): iterable
+    {
+        yield '10 to 11' => [[10, 11]];
+        yield '11 to 12' => [[11, 12]];
+        yield '12 to 13' => [[12, 13]];
     }
 
     public function test_a_migration_changed_upstream_is_not_copied_into_a_project_that_lacks_it(): void
@@ -711,6 +790,13 @@ final class SkeletonStepTest extends TestCase
         ksort($contents);
 
         return $contents;
+    }
+
+    private function writeRelative(string $directory, string $relative, string $contents): void
+    {
+        $path = $directory.'/'.$relative;
+        self::assertTrue(is_dir(dirname($path)) || mkdir(dirname($path), 0777, true));
+        self::assertNotFalse(file_put_contents($path, $contents));
     }
 
     private function copyDirectory(string $source, string $destination): void

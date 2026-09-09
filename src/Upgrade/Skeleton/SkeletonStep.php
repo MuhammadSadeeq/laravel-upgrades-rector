@@ -620,19 +620,20 @@ final class SkeletonStep
 
         $added = array_values(array_filter(
             $classification['added'],
-            fn (string $relative): bool => ! $this->nonPhpFile($relative),
+            fn (string $relative): bool => $this->reportableClassificationPath($relative),
         ));
         $removed = array_values(array_filter(
             $classification['removed'],
-            fn (string $relative): bool => ! $this->nonPhpFile($relative),
+            fn (string $relative): bool => $this->reportableClassificationPath($relative),
         ));
         $modified = array_values(array_filter(
             $classification['modified'],
-            fn (string $relative): bool => ! $this->nonPhpFile($relative),
+            fn (string $relative): bool => $this->reportableClassificationPath($relative),
         ));
         $renamed = array_filter(
             $classification['renamed'],
-            fn (string $new, string $old): bool => ! $this->nonPhpFile($old) && ! $this->nonPhpFile($new),
+            fn (string $new, string $old): bool => $this->reportableClassificationPath($old)
+                && $this->reportableClassificationPath($new),
             ARRAY_FILTER_USE_BOTH,
         );
 
@@ -688,7 +689,8 @@ final class SkeletonStep
 
     private function excluded(string $relative): bool
     {
-        if ($relative === '.env' || $relative === '.env.example'
+        if (SkeletonPathPolicy::isRepositoryOnly($relative)
+            || $relative === '.env' || $relative === '.env.example'
             || $relative === 'composer.json' || $relative === 'composer.lock'
             || $relative === 'package-lock.json' || $this->nonPhpFile($relative)
             || str_starts_with($relative, 'app/')) {
@@ -705,6 +707,11 @@ final class SkeletonStep
     private function nonPhpFile(string $relative): bool
     {
         return in_array($relative, self::NON_PHP_FILES, true);
+    }
+
+    private function reportableClassificationPath(string $relative): bool
+    {
+        return ! $this->nonPhpFile($relative) && ! SkeletonPathPolicy::isRepositoryOnly($relative);
     }
 
     private function reportSkeletonMigration(
