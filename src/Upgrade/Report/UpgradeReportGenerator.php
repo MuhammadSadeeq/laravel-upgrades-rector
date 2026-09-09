@@ -42,6 +42,7 @@ final class UpgradeReportGenerator
         $entries = $this->arrayValue($report, 'steps');
         $identity = $execution->transition."\0".$execution->step;
         $replaced = false;
+        $resolvedFailedEntry = null;
 
         foreach ($entries as $index => $existing) {
             if (! is_array($existing)) {
@@ -53,10 +54,17 @@ final class UpgradeReportGenerator
             $existingIdentity = $this->stringValue($existingEntry['transition'] ?? null)."\0".$this->stringValue($existingEntry['name'] ?? ($existingEntry['step'] ?? null));
 
             if ($existingIdentity === $identity) {
-                $entries[$index] = ($existingEntry['status'] ?? null) === 'failed'
-                    && ($entry['status'] ?? null) === 'failed'
-                    ? $this->mergeStepEntry($existingEntry, $entry)
-                    : $entry;
+                if (($existingEntry['status'] ?? null) === 'failed') {
+                    if (($entry['status'] ?? null) === 'failed') {
+                        $entries[$index] = $this->mergeStepEntry($existingEntry, $entry);
+                    } else {
+                        $entries[$index] = $this->mergeStepEntry($existingEntry, $entry, false);
+                        $resolvedFailedEntry = $existingEntry;
+                    }
+                } else {
+                    $entries[$index] = $entry;
+                }
+
                 $replaced = true;
                 break;
             }
@@ -72,6 +80,22 @@ final class UpgradeReportGenerator
             $this->readJsonl($directory.'/findings.jsonl'),
             $this->extractFindings($entry['data'] ?? []),
         );
+
+        if ($resolvedFailedEntry !== null) {
+            $resolvedFindings = $this->extractFindings($resolvedFailedEntry['data'] ?? []);
+            $report['resolvedFindings'] = $this->mergeResolvedFindings(
+                $this->arrayValue($report, 'resolvedFindings'),
+                $resolvedFindings,
+                $execution->transition,
+                $execution->step,
+            );
+            $report['findings'] = $this->removeResolvedFindings(
+                $this->arrayValue($report, 'findings'),
+                $resolvedFindings,
+                $report['steps'],
+            );
+        }
+
         $report = $this->deriveSections($report);
 
         if ($execution->result->isFailed()) {
@@ -204,6 +228,7 @@ final class UpgradeReportGenerator
             'codeChanges' => [],
             'skeleton' => [],
             'findings' => [],
+            'resolvedFindings' => [],
             'verification' => [],
             'verificationHistory' => [],
             'whatToolDidNotDo' => $this->whatToolDidNotDo($context),
@@ -417,7 +442,7 @@ final class UpgradeReportGenerator
      * @param  array<string, mixed>  $entry
      * @return array<string, mixed>
      */
-    private function mergeStepEntry(array $existing, array $entry): array
+    private function mergeStepEntry(array $existing, array $entry, bool $preserveFindings = true): array
     {
         $entry['changedFiles'] = $this->mergeStringLists(
             $existing['changedFiles'] ?? [],
@@ -430,6 +455,10 @@ final class UpgradeReportGenerator
         if (is_array($existingData) && is_array($entryData)) {
             foreach ($existingData as $key => $value) {
                 if (! is_string($key)) {
+                    continue;
+                }
+
+                if (! $preserveFindings && $key === 'findings') {
                     continue;
                 }
 
@@ -463,7 +492,9 @@ final class UpgradeReportGenerator
             $entry['commit'] = $existingCommit;
         }
 
-        if (is_int($existing['findingsCount'] ?? null) && is_int($entry['findingsCount'] ?? null)) {
+        if ($preserveFindings
+            && is_int($existing['findingsCount'] ?? null)
+            && is_int($entry['findingsCount'] ?? null)) {
             $entry['findingsCount'] = max($existing['findingsCount'], $entry['findingsCount']);
         }
 
@@ -521,6 +552,101 @@ final class UpgradeReportGenerator
         }
 
         return $merged;
+    }
+
+    /**
+     * @param  array<mixed>  $existing
+     * @param  list<array<string, mixed>>  $findings
+     * @return list<array<string, mixed>>
+     */
+    private function mergeResolvedFindings(
+        array $existing,
+        array $findings,
+        string $transition,
+        string $step,
+    ): array {
+        $merged = [];
+        $seen = [];
+
+        foreach (array_merge($existing, $findings) as $finding) {
+            if (! is_array($finding)) {
+                continue;
+            }
+
+            $normalized = $this->normalizeFinding($finding);
+
+            if ($normalized === null) {
+                continue;
+            }
+
+            foreach (['resolvedAt', 'resolvedTransition', 'resolvedStep'] as $key) {
+                if (array_key_exists($key, $finding)) {
+                    $normalized[$key] = $finding[$key];
+                }
+            }
+
+            $identity = Finding::identityFromArray($normalized);
+
+            if (isset($seen[$identity])) {
+                continue;
+            }
+
+            $seen[$identity] = true;
+            $normalized['resolvedAt'] ??= $this->timestamp();
+            $normalized['resolvedTransition'] ??= $transition;
+            $normalized['resolvedStep'] ??= $step;
+            $merged[] = $normalized;
+        }
+
+        return $merged;
+    }
+
+    /**
+     * Remove resolved findings only when no current step still emits the
+     * finding. This keeps repeated findings from unrelated steps active.
+     *
+     * @param  array<mixed>  $findings
+     * @param  list<array<string, mixed>>  $resolvedFindings
+     * @param  array<mixed>  $steps
+     * @return list<array<string, mixed>>
+     */
+    private function removeResolvedFindings(array $findings, array $resolvedFindings, array $steps): array
+    {
+        $resolved = [];
+        $active = [];
+
+        foreach ($resolvedFindings as $finding) {
+            $resolved[Finding::identityFromArray($finding)] = true;
+        }
+
+        foreach ($steps as $step) {
+            if (! is_array($step)) {
+                continue;
+            }
+
+            foreach ($this->extractFindings($step['data'] ?? []) as $finding) {
+                $active[Finding::identityFromArray($finding)] = true;
+            }
+        }
+
+        $remaining = [];
+
+        foreach ($findings as $finding) {
+            if (! is_array($finding)) {
+                continue;
+            }
+
+            $finding = $this->stringKeyArray($finding);
+            $identity = Finding::identityFromArray($finding);
+
+            if (isset($resolved[$identity]) && ! isset($active[$identity])) {
+                continue;
+            }
+
+            $remaining[] = $finding;
+        }
+
+        return $remaining;
     }
 
     /** @param array<string, mixed> $entry */

@@ -146,6 +146,35 @@ final class StateStoreTest extends TestCase
         (new StateStore($this->workingDirectory))->start(new UpgradePlan(10, 11));
     }
 
+    public function test_legacy_failed_state_without_failed_step_files_remains_resumable(): void
+    {
+        $plan = new UpgradePlan(10, 11);
+        $store = new StateStore($this->workingDirectory);
+        $state = $store->start($plan, 'run-1');
+        $state['status'] = StateStore::STATUS_FAILED;
+        $state['failedStep'] = 'dependencies';
+        $state['failureMessage'] = 'solver failed';
+        unset($state['failedStepChangedFiles']);
+        file_put_contents($store->path(), json_encode($state, JSON_THROW_ON_ERROR));
+
+        self::assertIsArray($store->load());
+        $resumed = $store->recordFailedStep($plan, 'dependencies', 'solver failed again', ['composer.json']);
+        self::assertSame(['composer.json'], $resumed['failedStepChangedFiles'] ?? null);
+    }
+
+    public function test_malformed_failed_step_files_make_the_journal_unusable(): void
+    {
+        $plan = new UpgradePlan(10, 11);
+        $store = new StateStore($this->workingDirectory);
+        $state = $store->start($plan, 'run-1');
+        $state['failedStepChangedFiles'] = ['composer.json' => true];
+        file_put_contents($store->path(), json_encode($state, JSON_THROW_ON_ERROR));
+
+        self::assertNull($store->load());
+        $this->expectException(RuntimeException::class);
+        $store->start($plan);
+    }
+
     public function test_state_is_valid_json_with_no_leftover_atomic_temporary_file(): void
     {
         $store = new StateStore($this->workingDirectory);
