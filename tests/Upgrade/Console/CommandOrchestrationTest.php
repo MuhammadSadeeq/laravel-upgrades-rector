@@ -337,14 +337,14 @@ final class CommandOrchestrationTest extends TestCase
         file_put_contents($this->directory.'/composer.json', json_encode([
             'require' => ['illuminate/contracts' => '^12.0'],
         ], JSON_THROW_ON_ERROR));
-        $captures = [];
+        $captures = new ConstraintPolicyCaptures;
         $dependencyAttempts = 0;
         $runtime = new UpgradeRuntimeFactory(
             stepFactory: function (
                 ProcessRunner $processRunner,
                 BinaryResolver $binaryResolver,
                 GitCheckpointService $git,
-            ) use (&$captures, &$dependencyAttempts): array {
+            ) use ($captures, &$dependencyAttempts): array {
                 unset($processRunner, $binaryResolver, $git);
                 $steps = [];
 
@@ -362,7 +362,7 @@ final class CommandOrchestrationTest extends TestCase
         ];
 
         $initial = $runtime->run($plan, $this->directory, $options);
-        self::assertFalse($initial->success, $initial->failureMessage);
+        self::assertFalse($initial->success, $initial->failureMessage ?? 'The initial run should pause before continuation.');
         $store = new StateStore($this->directory);
         $state = $store->load();
         self::assertIsArray($state);
@@ -381,13 +381,13 @@ final class CommandOrchestrationTest extends TestCase
             '--no-interaction' => true,
             '--no-git' => true,
         ]), $continue->getDisplay());
-        self::assertCount(2, $captures);
-        self::assertSame($expectedPolicy, $captures[0]['policy']);
-        self::assertSame($expectedPolicy, $captures[1]['policy']);
-        self::assertSame($expectedConstraint, $captures[0]['proposed']);
-        self::assertSame($expectedConstraint, $captures[1]['proposed']);
+        self::assertCount(2, $captures->records);
+        self::assertSame($expectedPolicy, $captures->records[0]['policy']);
+        self::assertSame($expectedPolicy, $captures->records[1]['policy']);
+        self::assertSame($expectedConstraint, $captures->records[0]['proposed']);
+        self::assertSame($expectedConstraint, $captures->records[1]['proposed']);
 
-        foreach ($captures as $capture) {
+        foreach ($captures->records as $capture) {
             if ($isPersisted) {
                 self::assertSame($requestedPolicy, $capture['options']['constraintPolicy'] ?? null);
             } else {
@@ -501,22 +501,28 @@ final class PlanNoOpStep implements StepInterface
 }
 
 /** @internal */
-final class ConstraintPolicyCaptureStep implements StepInterface
+final class ConstraintPolicyCaptures
 {
     /** @var list<array{options: array<string, mixed>, policy: string, proposed: ?string}> */
-    private array $captures;
+    public array $records = [];
 
+    /** @param array{options: array<string, mixed>, policy: string, proposed: ?string} $record */
+    public function record(array $record): void
+    {
+        $this->records[] = $record;
+    }
+}
+
+/** @internal */
+final class ConstraintPolicyCaptureStep implements StepInterface
+{
     private int $dependencyAttempts;
 
-    /**
-     * @param  list<array{options: array<string, mixed>, policy: string, proposed: ?string}>  $captures
-     */
     public function __construct(
         private readonly string $stepName,
-        array &$captures,
+        private readonly ConstraintPolicyCaptures $captures,
         int &$dependencyAttempts,
     ) {
-        $this->captures = &$captures;
         $this->dependencyAttempts = &$dependencyAttempts;
     }
 
@@ -531,16 +537,7 @@ final class ConstraintPolicyCaptureStep implements StepInterface
             return StepResult::successful(message: $this->stepName.' previewed');
         }
 
-        $manifest = json_decode(
-            (string) file_get_contents($context->workingDirectory.'/composer.json'),
-            true,
-            512,
-            JSON_THROW_ON_ERROR,
-        );
-
-        if (! is_array($manifest)) {
-            throw new \RuntimeException('The test manifest must decode to an array.');
-        }
+        $manifest = $this->decodeManifest($context->workingDirectory.'/composer.json');
 
         $planner = new ConstraintPlanner(
             new CompatibilityMatrix(dirname(__DIR__, 3).'/resources/compat/packages.json'),
@@ -555,16 +552,38 @@ final class ConstraintPolicyCaptureStep implements StepInterface
             throw new \RuntimeException('The test manifest must produce a dependency decision.');
         }
 
-        $this->captures[] = [
+        $this->captures->record([
             'options' => $context->options,
             'policy' => $planner->effectiveConstraintPolicy($manifest, $requestedPolicy),
             'proposed' => $decision->proposed,
-        ];
+        ]);
 
         if ($this->dependencyAttempts++ === 0) {
             return StepResult::failed('Pause before dependency completion.', exitCode: 3);
         }
 
         return StepResult::successful(message: 'Dependencies resumed.');
+    }
+
+    /** @return array<string, mixed> */
+    private function decodeManifest(string $path): array
+    {
+        $decoded = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+
+        if (! is_array($decoded)) {
+            throw new \RuntimeException('The test manifest must decode to an array.');
+        }
+
+        $manifest = [];
+
+        foreach ($decoded as $key => $value) {
+            if (! is_string($key)) {
+                throw new \RuntimeException('The test manifest must use string keys.');
+            }
+
+            $manifest[$key] = $value;
+        }
+
+        return $manifest;
     }
 }

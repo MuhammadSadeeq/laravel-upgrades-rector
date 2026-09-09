@@ -209,9 +209,14 @@ final class ConstraintPlannerTest extends TestCase
     {
         $lockPath = dirname(__DIR__, 3).sprintf('/tests/env/laravel-%d/composer.lock', $major);
         self::assertFileExists($lockPath);
-        $lock = json_decode((string) file_get_contents($lockPath), true, 512, JSON_THROW_ON_ERROR);
-        self::assertIsArray($lock['packages'] ?? null);
-        $packages = $lock['packages'];
+        $lock = self::decodeObjectFile($lockPath);
+
+        $packages = $lock['packages'] ?? null;
+
+        if (! is_array($packages)) {
+            self::fail('The Laravel lock fixture must contain a packages array.');
+        }
+
         $framework = null;
 
         foreach ($packages as $package) {
@@ -239,6 +244,28 @@ final class ConstraintPlannerTest extends TestCase
         yield 'Laravel 11' => [11];
         yield 'Laravel 12' => [12];
         yield 'Laravel 13' => [13];
+    }
+
+    /** @return array<string, mixed> */
+    private static function decodeObjectFile(string $path): array
+    {
+        $decoded = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+
+        if (! is_array($decoded)) {
+            throw new \RuntimeException('The Laravel lock fixture must decode to an object.');
+        }
+
+        $object = [];
+
+        foreach ($decoded as $key => $value) {
+            if (! is_string($key)) {
+                throw new \RuntimeException('The Laravel lock fixture must use string keys.');
+            }
+
+            $object[$key] = $value;
+        }
+
+        return $object;
     }
 
     public function test_illuminate_map_matches_real_framework_replace_components(): void
