@@ -1531,7 +1531,7 @@ final class ModernStructureMigrator
         $separator = str_ends_with($prefix, "\n") ? '' : "\n";
         $suffix = substr($source, $closing);
 
-        return $prefix.$separator.'        '.$formatted."\n    ".$suffix;
+        return $prefix.$separator.$formatted."\n    ".$suffix;
     }
 
     /** @param MigrationResult $result */
@@ -2509,7 +2509,7 @@ final class ModernStructureMigrator
             $prefix = preg_replace('/[ \t]+\z/', '', substr($source, 0, $classEnd)) ?? substr($source, 0, $classEnd);
             $separator = str_ends_with($prefix, "\n") ? '' : "\n";
 
-            return $prefix.$separator.'    public function '.$method."(): void\n    {\n        ".$this->indentGenerated($statement, '        ')."\n    }\n".substr($source, $classEnd);
+            return $prefix.$separator.'    public function '.$method."(): void\n    {\n".$this->indentGenerated($statement, '        ')."\n    }\n".substr($source, $classEnd);
         }
 
         $open = strpos($source, '{', $offset);
@@ -2522,7 +2522,7 @@ final class ModernStructureMigrator
         $prefix = preg_replace('/[ \t]+\z/', '', substr($source, 0, $close)) ?? substr($source, 0, $close);
         $separator = str_ends_with($prefix, "\n") ? '' : "\n";
 
-        return $prefix.$separator.'        '.$this->indentGenerated($statement, '        ')."\n    ".substr($source, $close);
+        return $prefix.$separator.$this->indentGenerated($statement, '        ')."\n    ".substr($source, $close);
     }
 
     private function indentGenerated(string $contents, string $indent): string

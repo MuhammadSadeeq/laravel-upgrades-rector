@@ -58,6 +58,13 @@ final class ModernStructureMigratorTest extends TestCase
         self::assertStringContainsString('RateLimiter::for', $provider);
         self::assertStringContainsString('App\\Providers\\AppServiceProvider::class', $providers);
         self::assertStringNotContainsString('CreatesApplication', $testCase);
+        self::assertStringContainsString(
+            '        $middleware->use(['."\n".'            \\Illuminate\\Http\\Middleware\\TrustProxies::class,',
+            $bootstrap,
+        );
+        self::assertStringNotContainsString('                $middleware->use(', $bootstrap);
+        self::assertStringContainsString('        \\Illuminate\\Support\\Facades\\RateLimiter::for', $provider);
+        self::assertStringNotContainsString('                \\Illuminate\\Support\\Facades\\RateLimiter::for', $provider);
 
         foreach (['app/Providers/AppServiceProvider.php', 'bootstrap/app.php', 'config/app.php'] as $relative) {
             $contents = file_get_contents($this->directory.'/'.$relative);
