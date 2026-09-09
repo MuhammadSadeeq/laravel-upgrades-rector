@@ -226,8 +226,8 @@ final class RealStepTest extends TestCase
         $requireDev = $runner->manifest['require-dev'] ?? null;
         self::assertIsArray($require);
         self::assertIsArray($requireDev);
-        self::assertSame('^11.0.0', $require['laravel/framework'] ?? null);
-        self::assertSame('^10.1.0', $requireDev['phpunit/phpunit'] ?? null);
+        self::assertSame('^10.0 || ^11.0.0', $require['laravel/framework'] ?? null);
+        self::assertSame('^9.0 || ^10.1.0', $requireDev['phpunit/phpunit'] ?? null);
         self::assertDirectoryDoesNotExist($runner->workingDirectory);
         self::assertSame(file_get_contents($this->workingDirectory.'/composer.json'), '{"require":{"laravel/framework":"^10.0"},"require-dev":{"phpunit/phpunit":"^9.0"}}');
     }
@@ -248,8 +248,8 @@ final class RealStepTest extends TestCase
         self::assertIsArray($require);
         self::assertIsArray($requireDev);
         self::assertSame('^8.2.0', $require['php'] ?? null);
-        self::assertSame('^11.0.0', $require['laravel/framework'] ?? null);
-        self::assertSame('^8.1.0', $requireDev['nunomaduro/collision'] ?? null);
+        self::assertSame('^10.0 || ^11.0.0', $require['laravel/framework'] ?? null);
+        self::assertSame('^7.0 || ^8.1.0', $requireDev['nunomaduro/collision'] ?? null);
         self::assertTrue($runner->lockExisted);
         self::assertDirectoryDoesNotExist($runner->workingDirectory);
     }
