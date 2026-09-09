@@ -904,7 +904,7 @@ final class UpgradeReportGenerator
         return $unique;
     }
 
-    /** @param array<string, mixed> $value
+    /** @param array<mixed> $value
      * @param  list<array<string, mixed>>  $commands
      */
     private function findCommands(array $value, array &$commands): void
@@ -921,7 +921,7 @@ final class UpgradeReportGenerator
 
         foreach ($value as $child) {
             if (is_array($child)) {
-                $this->findCommands($this->stringKeyArray($child), $commands);
+                $this->findCommands($child, $commands);
             }
         }
     }

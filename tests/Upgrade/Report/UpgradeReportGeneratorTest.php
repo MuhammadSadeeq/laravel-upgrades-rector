@@ -339,6 +339,78 @@ final class UpgradeReportGeneratorTest extends TestCase
         self::assertStringNotContainsString('None identified.', $markdown);
     }
 
+    public function test_report_projects_valid_nested_process_commands_and_ignores_malformed_argv(): void
+    {
+        mkdir($this->directory.'/.laravel-upgrade', 0777, true);
+        $context = new UpgradeContext(
+            $this->directory,
+            new UpgradePlan(10, 11),
+            'process-report-run',
+        );
+
+        (new UpgradeReportGenerator)->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'dependencies',
+            StepResult::failed(
+                message: 'Composer solver dry-run failed.',
+                data: [
+                    'processes' => [
+                        [
+                            'command' => ['/usr/local/bin/composer', 'validate', '--strict', '--no-check-lock'],
+                            'exitCode' => 0,
+                            'output' => 'valid',
+                        ],
+                        [
+                            'command' => ['/usr/local/bin/composer', 'update', '--dry-run', '--with-all-dependencies'],
+                            'exitCode' => 2,
+                            'output' => 'blocked',
+                        ],
+                        [
+                            'command' => ['composer', 123],
+                            'exitCode' => 0,
+                        ],
+                        [
+                            'command' => ['binary' => 'composer', 'argument' => 'validate'],
+                            'exitCode' => 0,
+                        ],
+                    ],
+                    'nested' => [
+                        'process' => [
+                            'command' => ['php', 'artisan', 'about'],
+                            'exitCode' => 0,
+                        ],
+                    ],
+                ],
+                exitCode: 3,
+            ),
+        ));
+
+        $contents = file_get_contents($this->directory.'/.laravel-upgrade/report.json');
+        self::assertIsString($contents);
+        $report = json_decode($contents, true);
+        self::assertIsArray($report);
+        $steps = $report['steps'] ?? null;
+        self::assertIsArray($steps);
+        $step = $steps[0] ?? null;
+        self::assertIsArray($step);
+        $commands = $step['commands'] ?? null;
+        self::assertIsArray($commands);
+        self::assertCount(3, $commands);
+        self::assertSame([
+            'cmd' => '/usr/local/bin/composer validate --strict --no-check-lock',
+            'argv' => ['/usr/local/bin/composer', 'validate', '--strict', '--no-check-lock'],
+            'exit' => 0,
+        ], $commands[0] ?? null);
+        $secondCommand = $commands[1] ?? null;
+        self::assertIsArray($secondCommand);
+        self::assertSame(2, $secondCommand['exit'] ?? null);
+        $thirdCommand = $commands[2] ?? null;
+        self::assertIsArray($thirdCommand);
+        self::assertSame('php artisan about', $thirdCommand['cmd'] ?? null);
+    }
+
     public function test_report_identity_preserves_metadata_variants_and_collapses_exact_duplicates(): void
     {
         mkdir($this->directory.'/.laravel-upgrade', 0777, true);
