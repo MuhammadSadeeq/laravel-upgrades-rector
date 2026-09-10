@@ -35,7 +35,7 @@ planning, and actionable diagnostics across Laravel 10 through 13.
 - Expanded Laravel 11, 12, and 13 integration coverage for dependency,
   skeleton, advisory, report, and resumable orchestration behavior.
 
-## [1.0.0] — 2026-08-30
+## Unpublished `1.0.0` development milestone — 2026-08-30
 
 Initial public release of a reviewable Laravel 10–13 upgrade assistant. The
 package combines journaled orchestration, safe Rector transformations,
@@ -99,6 +99,47 @@ dependency planning, skeleton synchronization, and advisory analysis.
   version metadata, changelog links, SemVer dates, and annotated tags without
   publishing, pushing, or contacting a package registry.
 
+> **Note:** This was an unpublished development milestone. The previously
+> published package line continued through `v1.0.5`; `v1.0.6` is the next
+> public release.
+
+## [1.0.5] — 2026-04-13
+
+### Fixed
+
+- Improved fallback matching for aliased or unresolved Laravel 11 contract
+  implementations, including Auth, Mailer, Enumerable, BatchRepository, and
+  ConnectionInterface updates.
+- Improved Eloquent casts, password rehashing, rate limiting, and
+  `AuthenticationException::redirectTo()` handling.
+- Avoided full wrapper-function reprints that caused prefer-lowest formatting
+  drift.
+
+## [1.0.4] — 2026-04-13
+
+### Fixed
+
+- Expanded Laravel 11 Sanctum, Doctrine DBAL, floating-point, spatial,
+  rate-limit, and password-rehashing migrations.
+- Restored compatibility with lower PHP-Parser and PHPStan dependency sets.
+
+## [1.0.3] — 2026-04-12
+
+### Fixed
+
+- Expanded Laravel 11 Sanctum and Doctrine DBAL migrations, Laravel 12 UUID
+  and database API coverage, and Laravel 13 contract signature handling.
+- Improved HTTP client override migration and README upgrade instructions.
+
+## [1.0.2] — 2026-04-08
+
+First public release, with Laravel 10 through 13 Rector sets, framework and
+contract migrations, configuration advisories, dependency rewrites, and
+Rector/PHPStan compatibility support.
+
 [Unreleased]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.6...HEAD
-[1.0.6]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.0...v1.0.6
-[1.0.0]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/releases/tag/v1.0.0
+[1.0.6]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.5...v1.0.6
+[1.0.5]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.4...v1.0.5
+[1.0.4]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.3...v1.0.4
+[1.0.3]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.2...v1.0.3
+[1.0.2]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/releases/tag/v1.0.2
