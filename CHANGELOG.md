@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 Changes for the next release will be documented here.
 
+## [1.0.6] — 2026-09-10
+
+Patch release focused on safer Laravel upgrade orchestration, dependency
+planning, and actionable diagnostics across Laravel 10 through 13.
+
+### Fixed
+
+- Library packages now widen first-party Illuminate constraints for the target
+  Laravel major while preserving the existing compatible branch; explicit
+  replace mode and Composer's default library type remain supported.
+- Dependency recovery, malformed constraints, resumed skeleton checkpoints,
+  same-major diagnostics, and project report metadata now retain safe and
+  actionable state across plan, apply, and continue workflows.
+- Skeleton synchronization excludes repository-maintenance files and keeps
+  generated modern structure indentation and whitespace stable.
+- Carbon, spatial migration, image validation, and MariaDB advisories now
+  handle expression contexts, unsupported formats, concrete FormRequest rules,
+  and syntax-aware database configuration without false positives.
+- PHPStan upgrade advisories now carry explicit severity, confidence, and
+  guide metadata through the report formatter.
+
+### Added
+
+- Expanded Laravel 11, 12, and 13 integration coverage for dependency,
+  skeleton, advisory, report, and resumable orchestration behavior.
+
 ## [1.0.0] — 2026-08-30
 
 Initial public release of a reviewable Laravel 10–13 upgrade assistant. The
@@ -73,5 +99,6 @@ dependency planning, skeleton synchronization, and advisory analysis.
   version metadata, changelog links, SemVer dates, and annotated tags without
   publishing, pushing, or contacting a package registry.
 
-[Unreleased]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.6...HEAD
+[1.0.6]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.0...v1.0.6
 [1.0.0]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/releases/tag/v1.0.0
