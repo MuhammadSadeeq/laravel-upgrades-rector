@@ -121,6 +121,37 @@ final class AdvisoryStepTest extends TestCase
         self::assertSame('low', $finding['confidence'] ?? null);
     }
 
+    public function test_carbon_format_localized_findings_are_deduplicated_and_annotation_is_idempotent(): void
+    {
+        $message = [
+            'message' => 'formatLocalized() contains unsupported strftime token(s) %U and cannot be safely converted to isoFormat() for Carbon 3.',
+            'line' => 2,
+            'identifier' => 'laravelUpgrade.carbonFormatLocalized',
+            'tip' => 'Rewrite this format manually for Carbon 3; do not replace unsupported tokens mechanically because that can change output.',
+            'metadata' => ['severity' => 'high', 'confidence' => 'high'],
+        ];
+        $json = $this->phpstanJsonMessages([$message, $message]);
+        $runner = new AdvisoryFakeProcessRunner([
+            new ProcessResult([], 1, $json),
+            new ProcessResult([], 1, $json),
+        ]);
+        $step = $this->step($runner);
+
+        $first = $step->execute($this->context(['annotate' => true]));
+        $second = $step->execute($this->context(['annotate' => true]));
+
+        self::assertTrue($first->isSuccessful(), $first->message);
+        self::assertTrue($second->isSuccessful(), $second->message);
+        self::assertSame(1, $this->findingCount($first->data['findings'] ?? null, 'laravelUpgrade.carbonFormatLocalized'));
+        self::assertSame(1, $this->findingCount($second->data['findings'] ?? null, 'laravelUpgrade.carbonFormatLocalized'));
+        self::assertSame(1, ($first->data['annotation']['count'] ?? null));
+        self::assertSame(0, ($second->data['annotation']['count'] ?? null));
+        self::assertSame(1, substr_count(
+            (string) file_get_contents($this->projectDirectory.'/app/Example.php'),
+            'TODO(laravel-upgrade:laravelUpgrade.carbonFormatLocalized)',
+        ));
+    }
+
     public function test_invalid_json_and_phpstan_internal_errors_fail_the_step(): void
     {
         $invalid = $this->step(new AdvisoryFakeProcessRunner([
@@ -417,6 +448,37 @@ final class AdvisoryStepTest extends TestCase
             ],
             'errors' => $errors,
         ], JSON_THROW_ON_ERROR);
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $messages
+     */
+    private function phpstanJsonMessages(array $messages, ?string $file = null): string
+    {
+        $file ??= $this->projectDirectory.'/app/Example.php';
+
+        return json_encode([
+            'totals' => ['errors' => count($messages), 'file_errors' => count($messages)],
+            'files' => [
+                $file => [
+                    'errors' => count($messages),
+                    'messages' => $messages,
+                ],
+            ],
+            'errors' => [],
+        ], JSON_THROW_ON_ERROR);
+    }
+
+    private function findingCount(mixed $findings, string $ruleId): int
+    {
+        if (! is_array($findings)) {
+            return 0;
+        }
+
+        return count(array_filter(
+            $findings,
+            static fn (mixed $finding): bool => is_array($finding) && ($finding['ruleId'] ?? null) === $ruleId,
+        ));
     }
 
     private function removeDirectory(string $directory): void

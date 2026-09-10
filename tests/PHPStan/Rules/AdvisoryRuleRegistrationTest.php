@@ -32,6 +32,7 @@ final class AdvisoryRuleRegistrationTest extends TestCase
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\CashierSubscriptionCancelEndsTrialRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\PassportRoutesRemovedRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\CarbonUntypedDiffRule',
+            'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\CarbonFormatLocalizedRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\AfterCommitWithSyncQueueRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\MariaDbUuidColumnRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\FloatPrecisionDroppedRule',
