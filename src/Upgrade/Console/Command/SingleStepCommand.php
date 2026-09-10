@@ -97,10 +97,14 @@ abstract class SingleStepCommand extends Command
             $style->warning($detected->warning);
         }
 
-        if ($detected->major === $targetMajor) {
-            $style->success(sprintf('Already on Laravel %d — nothing to do.', $targetMajor));
+        if ($detected->major === $targetMajor && ! $this->allowsSameMajor()) {
+            $style->error(sprintf(
+                'Already on Laravel %d; the %s command requires an adjacent upgrade transition.',
+                $targetMajor,
+                $this->commandName(),
+            ));
 
-            return Command::SUCCESS;
+            return Command::FAILURE;
         }
 
         if ($structure === 'modern' && ($detected->major !== 10 || $targetMajor !== 11)) {
@@ -109,7 +113,7 @@ abstract class SingleStepCommand extends Command
             return Command::FAILURE;
         }
 
-        if ($targetMajor !== $detected->major + 1) {
+        if ($detected->major !== $targetMajor && $targetMajor !== $detected->major + 1) {
             $style->error(sprintf(
                 'Engine commands run one major at a time; detected Laravel %d, requested Laravel %d.',
                 $detected->major,
@@ -146,6 +150,11 @@ abstract class SingleStepCommand extends Command
         }
 
         return Command::SUCCESS;
+    }
+
+    private function allowsSameMajor(): bool
+    {
+        return in_array($this->stepName(), ['advisories', 'verify'], true);
     }
 
     protected function commandName(): string

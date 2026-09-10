@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\Command;
 
 use MuhammadSadeeq\LaravelUpgradesRector\Support\Compat\CompatFileNotFoundException;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\ProjectVersionDetector;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\CompatibilityMatrix;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\ComposerCli;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\ConstraintPlanner;
@@ -38,13 +39,18 @@ final class DepsCommand extends Command
      */
     protected static $defaultDescription = 'Compute (or apply) composer.json dependency changes for a Laravel major upgrade';
 
-    public function __construct(?SupportPolicy $supportPolicy = null)
-    {
+    public function __construct(
+        ?SupportPolicy $supportPolicy = null,
+        ?ProjectVersionDetector $versionDetector = null,
+    ) {
         parent::__construct();
         $this->supportPolicy = $supportPolicy ?? SupportPolicy::default();
+        $this->versionDetector = $versionDetector ?? new ProjectVersionDetector;
     }
 
     private readonly SupportPolicy $supportPolicy;
+
+    private readonly ProjectVersionDetector $versionDetector;
 
     protected function configure(): void
     {
@@ -98,6 +104,27 @@ HELP
                 'Unsupported target major "%s". Supported: %s.',
                 $targetArgumentString,
                 implode(', ', $this->supportPolicy->targetMajors())
+            ));
+
+            return Command::FAILURE;
+        }
+
+        $detected = $this->versionDetector->detect($workingDirectory);
+
+        if ($detected->major !== null && $detected->major === $targetMajor) {
+            $style->error(sprintf(
+                'Already on Laravel %d; deps requires an adjacent upgrade transition.',
+                $targetMajor,
+            ));
+
+            return Command::FAILURE;
+        }
+
+        if ($detected->major !== null && $targetMajor !== $detected->major + 1) {
+            $style->error(sprintf(
+                'Engine commands run one major at a time; detected Laravel %d, requested Laravel %d.',
+                $detected->major,
+                $targetMajor,
             ));
 
             return Command::FAILURE;

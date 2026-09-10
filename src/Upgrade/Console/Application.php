@@ -39,7 +39,7 @@ final class Application extends SymfonyApplication
         $versionDetector = new ProjectVersionDetector;
 
         $this->add(new ContinueCommand($runtime, $supportPolicy));
-        $this->add(new DepsCommand($supportPolicy));
+        $this->add(new DepsCommand($supportPolicy, $versionDetector));
         $this->add(new SkeletonCommand($stepRuntime, $versionDetector, $supportPolicy));
         $this->add(new CodeCommand($stepRuntime, $versionDetector, $supportPolicy));
         $this->add(new AdviseCommand($stepRuntime, $versionDetector, $supportPolicy));
