@@ -272,6 +272,60 @@ final class AdvisoryStepTest extends TestCase
         self::assertStringContainsString('localDiskRootConfigured: true', $explicitRootConfig);
     }
 
+    public function test_database_driver_context_ignores_decoys_and_preserves_real_maria_db(): void
+    {
+        file_put_contents($this->projectDirectory.'/config/database.php', <<<'PHP'
+<?php
+
+return [
+    // 'driver' => 'mariadb',
+    'default' => env('DB_CONNECTION', 'mysql'),
+    'notes' => "'driver' => 'mariadb'",
+    'unrelated' => ['driver' => 'mariadb'],
+    'connections' => [
+        'mysql' => ['driver' => 'mysql'],
+    ],
+];
+PHP);
+        file_put_contents($this->projectDirectory.'/.env', "DB_CONNECTION=mysql\n");
+
+        $runner = new AdvisoryFakeProcessRunner([
+            new ProcessResult([], 0, $this->phpstanJson()),
+            new ProcessResult([], 0, $this->phpstanJson()),
+        ]);
+        $step = $this->step($runner);
+
+        $decoys = $step->execute($this->context());
+
+        self::assertTrue($decoys->isSuccessful(), $decoys->message);
+        $decoyFacts = $decoys->data['facts'] ?? null;
+        self::assertIsArray($decoyFacts);
+        self::assertSame(['mysql'], $decoyFacts['databaseDrivers'] ?? null);
+        $decoyConfig = (string) file_get_contents($this->projectDirectory.'/.laravel-upgrade/phpstan-11.neon');
+        self::assertStringNotContainsString("- 'mariadb'", $decoyConfig);
+
+        file_put_contents($this->projectDirectory.'/config/database.php', <<<'PHP'
+<?php
+
+return [
+    'default' => env('DB_CONNECTION', 'mysql'),
+    'connections' => [
+        'mysql' => ['driver' => 'mysql'],
+        'mariadb' => ['driver' => 'mariadb'],
+    ],
+];
+PHP);
+
+        $mariaDb = $step->execute($this->context());
+
+        self::assertTrue($mariaDb->isSuccessful(), $mariaDb->message);
+        $mariaDbFacts = $mariaDb->data['facts'] ?? null;
+        self::assertIsArray($mariaDbFacts);
+        self::assertSame(['mysql', 'mariadb'], $mariaDbFacts['databaseDrivers'] ?? null);
+        $mariaDbConfig = (string) file_get_contents($this->projectDirectory.'/.laravel-upgrade/phpstan-11.neon');
+        self::assertStringContainsString("- 'mariadb'", $mariaDbConfig);
+    }
+
     public function test_advisor_findings_are_merged_without_duplicate_locations(): void
     {
         mkdir($this->projectDirectory.'/resources/views/vendor/widgets', 0777, true);
