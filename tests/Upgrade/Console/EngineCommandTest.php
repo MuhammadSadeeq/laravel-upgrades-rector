@@ -184,6 +184,27 @@ final class EngineCommandTest extends TestCase
         self::assertSame($before, $this->snapshotFiles());
     }
 
+    public function test_factory_runs_same_major_diagnostics_and_preserves_report_bounds(): void
+    {
+        file_put_contents($this->directory.'/composer.json', '{"require":{"laravel/framework":"^11.0"}}');
+        $runtime = $this->fixtureRuntime('verify', 'advisories');
+        $plan = new UpgradePlan(11, 11);
+
+        self::assertTrue($runtime->runStep('verify', $plan, $this->directory)->isSuccessful());
+        self::assertTrue($runtime->runStep('advisories', $plan, $this->directory)->isSuccessful());
+
+        $report = json_decode((string) file_get_contents($this->directory.'/.laravel-upgrade/report.json'), true);
+        self::assertIsArray($report);
+        $project = $report['project'] ?? null;
+        self::assertIsArray($project);
+        self::assertSame('11', $project['from'] ?? null);
+        self::assertSame('11', $project['to'] ?? null);
+        $steps = $report['steps'] ?? null;
+        self::assertIsArray($steps);
+        self::assertSame(['advisories', 'verify'], array_column($steps, 'name'));
+        self::assertSame(['11->11', '11->11'], array_column($steps, 'transition'));
+    }
+
     public function test_factory_reuses_existing_report_history_and_validates_it_before_step_execution(): void
     {
         mkdir($this->directory.'/.laravel-upgrade', 0777, true);
