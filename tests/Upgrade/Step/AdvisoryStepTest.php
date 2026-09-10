@@ -10,6 +10,7 @@ use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRequest;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRunner;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\AdvisoryStep;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\StepResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\UpgradeContext;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -144,8 +145,8 @@ final class AdvisoryStepTest extends TestCase
         self::assertTrue($second->isSuccessful(), $second->message);
         self::assertSame(1, $this->findingCount($first->data['findings'] ?? null, 'laravelUpgrade.carbonFormatLocalized'));
         self::assertSame(1, $this->findingCount($second->data['findings'] ?? null, 'laravelUpgrade.carbonFormatLocalized'));
-        self::assertSame(1, ($first->data['annotation']['count'] ?? null));
-        self::assertSame(0, ($second->data['annotation']['count'] ?? null));
+        self::assertSame(1, $this->annotationCount($first));
+        self::assertSame(0, $this->annotationCount($second));
         self::assertSame(1, substr_count(
             (string) file_get_contents($this->projectDirectory.'/app/Example.php'),
             'TODO(laravel-upgrade:laravelUpgrade.carbonFormatLocalized)',
@@ -535,6 +536,16 @@ PHP);
             $findings,
             static fn (mixed $finding): bool => is_array($finding) && ($finding['ruleId'] ?? null) === $ruleId,
         ));
+    }
+
+    private function annotationCount(StepResult $result): int
+    {
+        $annotation = $result->data['annotation'] ?? null;
+        self::assertIsArray($annotation);
+        $count = $annotation['count'] ?? null;
+        self::assertIsInt($count);
+
+        return $count;
     }
 
     private function removeDirectory(string $directory): void

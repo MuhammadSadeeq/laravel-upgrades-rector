@@ -252,7 +252,9 @@ final class GitCheckpointServiceTest extends TestCase
         self::assertTrue($failed->isFailure());
         self::assertSame('skeleton', $failed->failedStep);
         self::assertSame(4, $failed->exitCode);
-        self::assertSame('success', $failed->stepResults[3]->result->data['gitRecovery']['status'] ?? null);
+        $recoveryStep = $failed->stepResults[3] ?? null;
+        self::assertInstanceOf(StepExecutionResult::class, $recoveryStep);
+        self::assertSame('success', $this->gitRecoveryStatus($recoveryStep));
 
         $resumed = (new UpgradeRunner($store, $this->skeletonConflictSteps(false), null, new GitCheckpointService($runner)))
             ->run($plan);
@@ -605,6 +607,15 @@ final class GitCheckpointServiceTest extends TestCase
         }
 
         return $stringKeyFinding;
+    }
+
+    private function gitRecoveryStatus(StepExecutionResult $execution): ?string
+    {
+        $recovery = $execution->result->data['gitRecovery'] ?? null;
+        self::assertIsArray($recovery);
+        $status = $recovery['status'] ?? null;
+
+        return is_string($status) ? $status : null;
     }
 
     /** @param array<string, mixed> $options */

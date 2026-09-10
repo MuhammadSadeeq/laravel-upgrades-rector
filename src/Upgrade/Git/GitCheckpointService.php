@@ -194,10 +194,7 @@ final class GitCheckpointService
 
         if ($step === 'skeleton' && $checkpoint->isSkipped()) {
             $this->pendingSkeletonPaths = [];
-
-            if ($this->active) {
-                $this->persistBaseline($context);
-            }
+            $this->persistBaseline($context);
         }
 
         return $checkpoint;
