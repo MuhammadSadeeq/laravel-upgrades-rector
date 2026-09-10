@@ -30,7 +30,7 @@ final class UpgradeRuleMetadata
         'publishesConfigAppProviders' => ['severity' => Finding::SEVERITY_LOW, 'guideUrl' => 'https://laravel.com/docs/11.x/upgrade#publishing-service-providers'],
         'passwordRehashCustomColumn' => ['severity' => Finding::SEVERITY_MEDIUM, 'guideUrl' => 'https://laravel.com/docs/11.x/upgrade#password-rehashing'],
         'cashierSubscriptionCancelEndsTrial' => ['severity' => Finding::SEVERITY_MEDIUM, 'guideUrl' => 'https://github.com/laravel/cashier-stripe/blob/15.x/UPGRADE.md'],
-        'passportRoutesRemoved' => ['severity' => Finding::SEVERITY_MEDIUM, 'guideUrl' => 'https://laravel.com/docs/11.x/upgrade#passport'],
+        'passportRoutesRemoved' => ['severity' => Finding::SEVERITY_HIGH, 'guideUrl' => 'https://laravel.com/docs/11.x/upgrade#passport'],
         'carbonUntypedDiff' => ['severity' => Finding::SEVERITY_LOW, 'guideUrl' => 'https://carbon.nesbot.com/guide/getting-started/migration.html'],
         'carbonFormatLocalized' => ['severity' => Finding::SEVERITY_HIGH, 'guideUrl' => 'https://carbon.nesbot.com/guide/getting-started/migration.html'],
         'afterCommitWithSyncQueue' => ['severity' => Finding::SEVERITY_MEDIUM, 'guideUrl' => 'https://laravel.com/docs/11.x/upgrade#synchronous-jobs-in-database-transactions'],

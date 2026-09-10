@@ -48,6 +48,14 @@ final class UpgradeRuleMetadataTest extends TestCase
         UpgradeRuleMetadata::forIdentifier('laravelUpgrade.notRegistered');
     }
 
+    public function test_passport_route_advisory_is_high_impact(): void
+    {
+        self::assertSame(
+            Finding::SEVERITY_HIGH,
+            UpgradeRuleMetadata::forIdentifier('laravelUpgrade.passportRoutesRemoved')['severity'],
+        );
+    }
+
     /**
      * This invokes a real registered PHPStan rule and the package formatter,
      * then checks the JSON crossing the same process boundary as AdvisoryStep.
@@ -149,7 +157,9 @@ final class UpgradeRuleMetadataTest extends TestCase
                 $source = file_get_contents($sourcePath);
                 self::assertIsString($source);
                 preg_match_all("/identifier\\('laravelUpgrade\\.([^']+)'\\)/", $source, $identifiers);
-                $ids = array_merge($ids, $identifiers[1]);
+                $identifierLiterals = $identifiers[1];
+                self::assertNotEmpty($identifierLiterals, $class.' must expose a literal upgrade identifier.');
+                $ids = array_merge($ids, $identifierLiterals);
             }
         }
 
