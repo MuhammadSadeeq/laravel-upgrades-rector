@@ -87,8 +87,8 @@ final class ReleaseConsistencyTest extends TestCase
             $changelogPath = $directory.'/CHANGELOG.md';
             $changelog = (string) file_get_contents($changelogPath);
             $changelog = str_replace(
-                '## [1.0.0] — 2026-08-30',
-                "## [1.1.0] — 2026-08-31\n\nFuture release.\n\n## [1.0.0] — 2026-08-30",
+                '## [1.0.6] — 2026-09-10',
+                "## [1.1.0] — 2026-09-11\n\nFuture release.\n\n## [1.0.6] — 2026-09-10",
                 $changelog,
             );
             $changelog = str_replace(
