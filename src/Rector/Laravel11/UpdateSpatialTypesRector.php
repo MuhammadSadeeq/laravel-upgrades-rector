@@ -10,7 +10,6 @@ use PhpParser\Node\Arg;
 use PhpParser\Node\Expr\MethodCall;
 use PhpParser\Node\Identifier;
 use PhpParser\Node\Scalar\String_;
-use PhpParser\Node\Stmt\Expression;
 use Rector\Rector\AbstractRector;
 use Symplify\RuleDocGenerator\ValueObject\CodeSample\CodeSample;
 use Symplify\RuleDocGenerator\ValueObject\RuleDefinition;
@@ -54,16 +53,16 @@ final class UpdateSpatialTypesRector extends AbstractRector
 
     public function getNodeTypes(): array
     {
-        return [Expression::class];
+        return [MethodCall::class];
     }
 
     public function refactor(Node $node): ?Node
     {
-        if (! $node instanceof Expression) {
+        if (! $node instanceof MethodCall) {
             return null;
         }
 
-        $spatialMethodCall = $this->findSpatialMethodCallInChain($node->expr);
+        $spatialMethodCall = $this->findSpatialMethodCallInChain($node);
 
         if (! $spatialMethodCall instanceof MethodCall) {
             return null;
@@ -75,27 +74,24 @@ final class UpdateSpatialTypesRector extends AbstractRector
             return null;
         }
 
-        // Rewrite to geometry($column, '<subtype>', ...rest) positionally.
-        $spatialMethodCall->name = new Identifier('geometry');
+        $args = $spatialMethodCall->getArgs();
+        $columnArg = $args[0] ?? null;
 
-        $args = [];
-
-        foreach ($spatialMethodCall->getArgs() as $arg) {
-            if ($arg instanceof Arg) {
-                $args[] = $arg;
-            }
-        }
-
-        /** @var Arg|null $columnArg */
-        $columnArg = array_shift($args);
-
-        if ($columnArg === null) {
+        if (! $columnArg instanceof Arg || $columnArg->unpack || $columnArg->byRef
+            || ($columnArg->name !== null && $columnArg->name->toString() !== 'column')) {
             return null;
         }
 
+        // Rewrite to geometry($column, '<subtype>', ...rest), retaining named
+        // arguments when the original helper used them.
         $subtypeArg = new Arg(new String_(self::SPATIAL_METHODS[$methodName]));
 
-        $spatialMethodCall->args = array_merge([$columnArg, $subtypeArg], $args);
+        if ($columnArg->name !== null) {
+            $subtypeArg->name = new Identifier('subtype');
+        }
+
+        $spatialMethodCall->name = new Identifier('geometry');
+        $spatialMethodCall->args = array_merge([$columnArg, $subtypeArg], array_slice($args, 1));
 
         return $node;
     }
