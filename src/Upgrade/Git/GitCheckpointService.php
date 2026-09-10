@@ -37,6 +37,9 @@ final class GitCheckpointService
     /** @var list<string> */
     private array $pendingCodePaths = [];
 
+    /** @var list<string> */
+    private array $pendingSkeletonPaths = [];
+
     public function __construct(
         private readonly ProcessRunner $processRunner,
         private readonly ?BinaryResolver $binaryResolver = null,
@@ -106,6 +109,7 @@ final class GitCheckpointService
         $storedBaseline = $this->loadBaseline($context);
         $this->baselinePaths = $storedBaseline['paths'] ?? $this->statusPaths($statusResult->combinedOutput());
         $this->pendingCodePaths = $storedBaseline['pending'] ?? [];
+        $this->pendingSkeletonPaths = $storedBaseline['pendingSkeleton'] ?? [];
         $this->active = true;
 
         if ($storedBaseline === null) {
@@ -129,7 +133,21 @@ final class GitCheckpointService
         foreach ($result->changedFiles as $changedFile) {
             $safe = $this->projectRelativePath($changedFile);
 
-            if ($safe !== null && ! in_array($safe, $this->pendingCodePaths, true)) {
+            if ($safe === null) {
+                continue;
+            }
+
+            $pendingPaths = $step === 'skeleton'
+                ? $this->pendingSkeletonPaths
+                : $this->pendingCodePaths;
+
+            if (in_array($safe, $pendingPaths, true)) {
+                continue;
+            }
+
+            if ($step === 'skeleton') {
+                $this->pendingSkeletonPaths[] = $safe;
+            } else {
                 $this->pendingCodePaths[] = $safe;
             }
         }
@@ -144,7 +162,9 @@ final class GitCheckpointService
                 : GitCheckpointResult::successful('No git checkpoint is required for this step.', ['step' => $step]);
         }
 
-        $paths = $result->changedFiles;
+        $paths = $step === 'skeleton'
+            ? array_merge($this->pendingSkeletonPaths, $result->changedFiles)
+            : $result->changedFiles;
         $message = sprintf('chore(upgrade): sync Laravel %d skeleton', $context->toMajor());
 
         if ($step === 'dependencies') {
@@ -161,7 +181,10 @@ final class GitCheckpointService
         $checkpoint = $this->commitPaths($context, $paths, $message);
 
         if ($checkpoint->isSuccessful()) {
-            if ($step === 'post') {
+            if ($step === 'skeleton') {
+                $this->pendingSkeletonPaths = [];
+                $this->persistBaseline($context);
+            } elseif ($step === 'post') {
                 $this->pendingCodePaths = [];
                 $this->persistBaseline($context);
             }
@@ -169,7 +192,49 @@ final class GitCheckpointService
             return $checkpoint;
         }
 
+        if ($step === 'skeleton' && $checkpoint->isSkipped()) {
+            $this->pendingSkeletonPaths = [];
+
+            if ($this->active) {
+                $this->persistBaseline($context);
+            }
+        }
+
         return $checkpoint;
+    }
+
+    /**
+     * Retain skeleton paths changed before a conflict without checkpointing
+     * a partially completed step. A later successful continue reuses these
+     * paths so the skeleton checkpoint includes files that are already equal
+     * to the target snapshot on the retry.
+     */
+    public function rememberFailedSkeleton(UpgradeContext $context, StepResult $result): GitCheckpointResult
+    {
+        $prepared = $this->prepare($context);
+
+        if (! $prepared->isSuccessful() && ! $prepared->isSkipped()) {
+            return $prepared;
+        }
+
+        foreach ($result->changedFiles as $changedFile) {
+            $safe = $this->projectRelativePath($changedFile);
+
+            if ($safe !== null && ! in_array($safe, $this->pendingSkeletonPaths, true)) {
+                $this->pendingSkeletonPaths[] = $safe;
+            }
+        }
+
+        if ($this->active) {
+            $this->persistBaseline($context);
+        }
+
+        return $prepared->isSkipped()
+            ? $prepared
+            : GitCheckpointResult::successful(
+                'Skeleton paths retained for the resolved continue checkpoint.',
+                ['pending' => $this->pendingSkeletonPaths],
+            );
     }
 
     public function finalize(UpgradeContext $context): GitCheckpointResult
@@ -396,7 +461,7 @@ final class GitCheckpointService
         return $paths;
     }
 
-    /** @return array{paths: array<string, true>, pending: list<string>}|null */
+    /** @return array{paths: array<string, true>, pending: list<string>, pendingSkeleton: list<string>}|null */
     private function loadBaseline(UpgradeContext $context): ?array
     {
         if (! is_file($this->baselineFile)) {
@@ -455,7 +520,33 @@ final class GitCheckpointService
             $pending[] = $safePath;
         }
 
-        return ['paths' => $paths, 'pending' => array_values(array_unique($pending))];
+        $rawPendingSkeleton = $decoded['pendingSkeleton'] ?? [];
+
+        if (! is_array($rawPendingSkeleton)) {
+            return null;
+        }
+
+        $pendingSkeleton = [];
+
+        foreach ($rawPendingSkeleton as $path) {
+            if (! is_string($path)) {
+                return null;
+            }
+
+            $safePath = $this->projectRelativePath($path);
+
+            if ($safePath === null) {
+                return null;
+            }
+
+            $pendingSkeleton[] = $safePath;
+        }
+
+        return [
+            'paths' => $paths,
+            'pending' => array_values(array_unique($pending)),
+            'pendingSkeleton' => array_values(array_unique($pendingSkeleton)),
+        ];
     }
 
     private function persistBaseline(UpgradeContext $context): void
@@ -471,6 +562,7 @@ final class GitCheckpointService
             'repository' => $this->repositoryRoot,
             'paths' => array_keys($this->baselinePaths),
             'pending' => $this->pendingCodePaths,
+            'pendingSkeleton' => $this->pendingSkeletonPaths,
         ], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR)."\n";
         $temporaryPath = tempnam($directory, 'baseline-');
 

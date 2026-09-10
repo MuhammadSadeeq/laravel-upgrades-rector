@@ -273,6 +273,16 @@ final class UpgradeRunner
                             result: $result,
                         );
                         $results[array_key_last($results)] = $execution;
+                    } elseif ($this->shouldRememberFailedSkeleton($stepName, $result)) {
+                        $result = $this->rememberFailedSkeleton($context, $result);
+                        $execution = new StepExecutionResult(
+                            transition: $transition,
+                            fromMajor: $targetMajor - 1,
+                            toMajor: $targetMajor,
+                            step: $stepName,
+                            result: $result,
+                        );
+                        $results[array_key_last($results)] = $execution;
                     }
 
                     $reportFailure = $this->reportFailure($context, $execution);
@@ -674,6 +684,69 @@ final class UpgradeRunner
             && $step === 'dependencies'
             && ($result->data['manifestMutated'] ?? false) === true
             && ($result->data['solverFailure'] ?? false) === true;
+    }
+
+    private function shouldRememberFailedSkeleton(string $step, StepResult $result): bool
+    {
+        $sync = $result->data['sync'] ?? null;
+
+        return $this->gitCheckpoint !== null
+            && $step === 'skeleton'
+            && is_array($sync)
+            && is_array($sync['conflicts'] ?? null)
+            && $sync['conflicts'] !== [];
+    }
+
+    private function rememberFailedSkeleton(UpgradeContext $context, StepResult $result): StepResult
+    {
+        try {
+            $checkpoint = $this->gitCheckpoint?->rememberFailedSkeleton($context, $result);
+        } catch (Throwable $exception) {
+            $data = $result->data;
+            $data['gitRecovery'] = [
+                'status' => 'failed',
+                'message' => 'Git checkpoint preparation failed: '.$this->exceptionMessage($exception),
+            ];
+
+            return new StepResult(
+                status: $result->status,
+                changedFiles: $result->changedFiles,
+                findingsCount: $result->findingsCount,
+                message: $result->message,
+                data: $data,
+                exitCode: $result->exitCode,
+            );
+        }
+
+        if ($checkpoint === null || $checkpoint->isSkipped()) {
+            return $result;
+        }
+
+        $data = $result->data;
+
+        if ($checkpoint->isSuccessful()) {
+            $data['gitRecovery'] = [
+                'status' => 'success',
+                'message' => $checkpoint->message,
+                'data' => $checkpoint->data,
+            ];
+        } else {
+            $data['gitRecovery'] = [
+                'status' => $checkpoint->status,
+                'message' => $checkpoint->message,
+                'data' => $checkpoint->data,
+                'exitCode' => $checkpoint->exitCode,
+            ];
+        }
+
+        return new StepResult(
+            status: $result->status,
+            changedFiles: $result->changedFiles,
+            findingsCount: $result->findingsCount,
+            message: $result->message,
+            data: $data,
+            exitCode: $result->exitCode,
+        );
     }
 
     private function checkpointFailedDependency(
