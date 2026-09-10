@@ -223,6 +223,8 @@ final class AdvisoryStepTest extends TestCase
         self::assertStringContainsString('larastan/larastan/extension.neon', str_replace('\\', '/', $config));
         self::assertStringContainsString('databaseDrivers:', $config);
         self::assertStringContainsString("- 'sqlite'", $config);
+        self::assertStringContainsString('mariaDbUuidColumnRule:', $config);
+        self::assertStringContainsString("databaseDrivers: \n                - 'sqlite'", $config);
         self::assertStringContainsString("queueDefault: 'sync'", $config);
         self::assertStringContainsString("sessionSerialization: 'php'", $config);
         self::assertStringContainsString('TODO(laravel-upgrade:laravelUpgrade.annotate): Annotate this advisory.', (string) file_get_contents($this->projectDirectory.'/app/Example.php'));

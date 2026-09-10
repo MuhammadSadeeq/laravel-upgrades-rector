@@ -11,7 +11,7 @@ final class MariaDbUuidColumnRuleTest extends Laravel11RuleTestCase
 {
     protected function getRule(): MariaDbUuidColumnRule
     {
-        return new MariaDbUuidColumnRule;
+        return new MariaDbUuidColumnRule([' MariaDB ']);
     }
 
     public function test_blueprint_uuid_column_is_reported(): void
@@ -19,7 +19,7 @@ final class MariaDbUuidColumnRuleTest extends Laravel11RuleTestCase
         $this->analyse([__DIR__.'/Fixture/mariadb-uuid-positive.php'], [[
             'The new MariaDB driver creates native UUID columns for uuid(); the column type differs from MySQL.',
             9,
-            'Use char(36) instead if you switch to the mariadb driver and need the previous behaviour.',
+            'Use char(36) instead when using the mariadb driver and needing the previous behaviour.',
         ]]);
     }
 

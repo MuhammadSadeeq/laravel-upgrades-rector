@@ -78,6 +78,30 @@ final class PhpStanConfigGeneratorTest extends TestCase
         }
     }
 
+    public function test_maria_db_rule_receives_database_drivers_only_for_laravel_11(): void
+    {
+        $generator = new PhpStanConfigGenerator(dirname(__DIR__, 3));
+
+        foreach ([11, 12, 13] as $targetMajor) {
+            $path = $generator->generate(
+                $this->directory,
+                $targetMajor,
+                $this->directory.'/maria-db-'.$targetMajor,
+                databaseDrivers: ['mysql', 'mariadb'],
+            );
+            $contents = (string) file_get_contents($path);
+
+            if ($targetMajor === 11) {
+                self::assertStringContainsString('mariaDbUuidColumnRule:', $contents);
+                self::assertStringContainsString('databaseDrivers:', $contents);
+                self::assertStringContainsString("- 'mysql'", $contents);
+                self::assertStringContainsString("- 'mariadb'", $contents);
+            } else {
+                self::assertStringNotContainsString('mariaDbUuidColumnRule:', $contents);
+            }
+        }
+    }
+
     private function removeDirectory(string $directory): void
     {
         foreach (glob($directory.'/*') ?: [] as $path) {

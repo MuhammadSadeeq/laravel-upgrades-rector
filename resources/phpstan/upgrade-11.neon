@@ -48,7 +48,7 @@ services:
     afterCommitWithSyncQueueRule:
         class: MuhammadSadeeq\LaravelUpgradesRector\PHPStan\Rules\AfterCommitWithSyncQueueRule
         tags: [phpstan.rules.rule]
-    -
+    mariaDbUuidColumnRule:
         class: MuhammadSadeeq\LaravelUpgradesRector\PHPStan\Rules\MariaDbUuidColumnRule
         tags: [phpstan.rules.rule]
     -
