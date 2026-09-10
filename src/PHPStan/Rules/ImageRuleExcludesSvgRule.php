@@ -13,6 +13,7 @@ use PhpParser\Node\Expr\StaticCall;
 use PhpParser\Node\Identifier;
 use PhpParser\Node\Name;
 use PhpParser\Node\Scalar\String_;
+use PhpParser\Node\Stmt\Return_;
 use PHPStan\Analyser\Scope;
 use PHPStan\Rules\IdentifierRuleError;
 use PHPStan\Rules\Rule;
@@ -39,6 +40,10 @@ final class ImageRuleExcludesSvgRule implements Rule
 
     public function processNode(Node $node, Scope $scope): array
     {
+        if ($node instanceof Return_ && $this->isFormRequestRulesReturn($scope)) {
+            return $node->expr === null ? [] : $this->errorsForRulesValue($node->expr, true);
+        }
+
         if ($node instanceof MethodCall && $node->name instanceof Identifier) {
             $methodName = $node->name->toLowerString();
 
@@ -75,11 +80,33 @@ final class ImageRuleExcludesSvgRule implements Rule
             return [];
         }
 
+        return $this->errorsForRulesValue($argument->value);
+    }
+
+    /**
+     * @return list<IdentifierRuleError>
+     */
+    private function errorsForRulesValue(Node $value, bool $includeRuleLine = false): array
+    {
         /** @var list<IdentifierRuleError> $errors */
         $errors = [];
-        $this->scanRulesValue($argument->value, $errors);
+        $this->scanRulesValue($value, $errors, $includeRuleLine);
 
         return $errors;
+    }
+
+    private function isFormRequestRulesReturn(Scope $scope): bool
+    {
+        $function = $scope->getFunction();
+
+        if ($function === null || strtolower($function->getName()) !== 'rules') {
+            return false;
+        }
+
+        $class = $scope->getClassReflection();
+
+        return $class !== null
+            && $class->is('Illuminate\\Foundation\\Http\\FormRequest');
     }
 
     /**
@@ -88,11 +115,11 @@ final class ImageRuleExcludesSvgRule implements Rule
      *
      * @param  list<IdentifierRuleError>  $errors
      */
-    private function scanRulesValue(Node $node, array &$errors): void
+    private function scanRulesValue(Node $node, array &$errors, bool $includeRuleLine = false): void
     {
         if ($node instanceof String_) {
             if ($this->hasBareImageRule($node->value)) {
-                $errors[] = $this->error();
+                $errors[] = $this->error($includeRuleLine ? $node->getStartLine() : null);
             }
 
             return;
@@ -104,7 +131,7 @@ final class ImageRuleExcludesSvgRule implements Rule
 
         foreach ($node->items as $item) {
             if ($item !== null) {
-                $this->scanRulesValue($item->value, $errors);
+                $this->scanRulesValue($item->value, $errors, $includeRuleLine);
             }
         }
     }
@@ -153,11 +180,12 @@ final class ImageRuleExcludesSvgRule implements Rule
         return false;
     }
 
-    private function error(): IdentifierRuleError
+    private function error(?int $line = null): IdentifierRuleError
     {
-        return RuleErrorBuilder::message(self::ERROR_MESSAGE)
+        $builder = RuleErrorBuilder::message(self::ERROR_MESSAGE)
             ->identifier('laravelUpgrade.imageRuleExcludesSvg')
-            ->tip(self::ERROR_TIP)
-            ->build();
+            ->tip(self::ERROR_TIP);
+
+        return ($line === null ? $builder : $builder->line($line))->build();
     }
 }

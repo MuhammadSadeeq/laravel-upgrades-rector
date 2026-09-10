@@ -54,4 +54,45 @@ final class ImageRuleExcludesSvgRuleTest extends Laravel12RuleTestCase
     {
         $this->analyse([__DIR__.'/Fixture/image-rule-edge.php'], []);
     }
+
+    public function test_form_request_rules_returns_are_reported_in_concrete_subclasses(): void
+    {
+        $this->analyse([
+            __DIR__.'/Fixture/FormRequestImagePositive.php',
+            __DIR__.'/Fixture/FormRequestImageBranching.php',
+            __DIR__.'/Fixture/FormRequestImageBase.php',
+            __DIR__.'/Fixture/FormRequestImageConcrete.php',
+        ], [
+            [
+                "The 'image' validation rule no longer accepts SVG files by default.",
+                12,
+                "Add 'image:allow_svg' to keep SVG support or use File::image(allowSvg: true).",
+            ],
+            [
+                "The 'image' validation rule no longer accepts SVG files by default.",
+                13,
+                "Add 'image:allow_svg' to keep SVG support or use File::image(allowSvg: true).",
+            ],
+            [
+                "The 'image' validation rule no longer accepts SVG files by default.",
+                12,
+                "Add 'image:allow_svg' to keep SVG support or use File::image(allowSvg: true).",
+            ],
+            [
+                "The 'image' validation rule no longer accepts SVG files by default.",
+                15,
+                "Add 'image:allow_svg' to keep SVG support or use File::image(allowSvg: true).",
+            ],
+            ["The 'image' validation rule no longer accepts SVG files by default.", 11, "Add 'image:allow_svg' to keep SVG support or use File::image(allowSvg: true)."],
+        ]);
+    }
+
+    public function test_form_request_rules_boundaries_and_svg_opt_in_are_safe(): void
+    {
+        $this->analyse([
+            __DIR__.'/Fixture/UnrelatedImageRules.php',
+            __DIR__.'/Fixture/ExplicitSvgRequest.php',
+            __DIR__.'/Fixture/PlainHttpRequestImageRules.php',
+        ], []);
+    }
 }
