@@ -122,6 +122,56 @@ final class AdvisoryStepTest extends TestCase
         self::assertSame('low', $finding['confidence'] ?? null);
     }
 
+    public function test_contract_markers_are_advisories_and_disappear_after_manual_resolution(): void
+    {
+        $path = $this->projectDirectory.'/app/QueueStub.php';
+        $source = <<<'PHP'
+<?php
+
+final class QueueStub implements \Illuminate\Contracts\Queue\Queue
+{
+    public function pendingSize($queue = null): int
+    {
+        // TODO: Laravel 13 — implement pendingSize() to satisfy the updated contract.
+        return 0;
+    }
+}
+PHP;
+        file_put_contents($path, $source);
+
+        $runner = new AdvisoryFakeProcessRunner([
+            new ProcessResult([], 0, $this->phpstanJson()),
+            new ProcessResult([], 0, $this->phpstanJson()),
+        ]);
+        $step = $this->step($runner);
+        $context = $this->context(planMode: true, fromMajor: 12, toMajor: 13);
+
+        $first = $step->execute($context);
+        self::assertTrue($first->isSuccessful(), $first->message);
+        self::assertSame(1, $this->findingCount($first->data['findings'] ?? null, 'laravelUpgrade.contractTodo'));
+
+        $firstFindings = $first->data['findings'] ?? null;
+        self::assertIsArray($firstFindings);
+        $contractFinding = array_values(array_filter(
+            $firstFindings,
+            static fn (mixed $finding): bool => is_array($finding)
+                && ($finding['ruleId'] ?? null) === 'laravelUpgrade.contractTodo',
+        ))[0] ?? null;
+        self::assertIsArray($contractFinding);
+        self::assertSame('app/QueueStub.php', $contractFinding['file'] ?? null);
+        self::assertSame('high', $contractFinding['severity'] ?? null);
+        self::assertTrue($contractFinding['requiresAction'] ?? false);
+        $message = $contractFinding['message'] ?? null;
+        self::assertIsString($message);
+        self::assertStringContainsString('QueueStub::pendingSize()', $message);
+
+        file_put_contents($path, str_replace("        // TODO: Laravel 13 — implement pendingSize() to satisfy the updated contract.\n", '', $source));
+        $second = $step->execute($context);
+
+        self::assertTrue($second->isSuccessful(), $second->message);
+        self::assertSame(0, $this->findingCount($second->data['findings'] ?? null, 'laravelUpgrade.contractTodo'));
+    }
+
     public function test_carbon_format_localized_findings_are_deduplicated_and_annotation_is_idempotent(): void
     {
         $message = [

@@ -52,6 +52,18 @@ final class ReportWriter
         $medium = $this->findingsBySeverity($findings, Finding::SEVERITY_MEDIUM);
         $low = $this->findingsBySeverity($findings, Finding::SEVERITY_LOW);
         $info = $this->findingsBySeverity($findings, Finding::SEVERITY_INFO);
+        $manualHigh = array_values(array_filter(
+            $findings,
+            static fn (array $finding): bool => ($finding['autoFixed'] ?? false) !== true
+                && ($finding['severity'] ?? null) === Finding::SEVERITY_HIGH,
+        ));
+        $manualRequired = array_values(array_filter(
+            $findings,
+            static fn (array $finding): bool => ($finding['autoFixed'] ?? false) !== true
+                && ($finding['requiresAction'] ?? false) === true
+                && ($finding['severity'] ?? null) !== Finding::SEVERITY_HIGH,
+        ));
+        $manual = array_merge($manualHigh, $manualRequired);
         $steps = $this->arrayValue($report, 'steps');
         $lastStep = $steps[count($steps) - 1] ?? null;
         $lastStepName = is_array($lastStep) && is_string($lastStep['name'] ?? null)
@@ -75,10 +87,10 @@ final class ReportWriter
 
         $markdown .= "## Manual actions\n\n";
 
-        if ($high === []) {
+        if ($manual === []) {
             $markdown .= "None identified.\n\n";
         } else {
-            foreach ($high as $finding) {
+            foreach ($manual as $finding) {
                 $markdown .= $this->findingLine($finding, true);
             }
 

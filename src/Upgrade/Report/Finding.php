@@ -30,6 +30,7 @@ final class Finding
         public readonly string $guideUrl,
         public readonly bool $autoFixed = false,
         public readonly string $confidence = 'high',
+        public readonly bool $requiresAction = false,
     ) {}
 
     /**
@@ -37,7 +38,7 @@ final class Finding
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'id' => $this->id,
             'ruleId' => $this->ruleId,
             'severity' => $this->severity,
@@ -50,6 +51,12 @@ final class Finding
             'autoFixed' => $this->autoFixed,
             'confidence' => $this->confidence,
         ];
+
+        if ($this->requiresAction) {
+            $data['requiresAction'] = true;
+        }
+
+        return $data;
     }
 
     /**
@@ -70,6 +77,7 @@ final class Finding
             $this->guideUrl,
             $this->autoFixed ? '1' : '0',
             $this->confidence,
+            $this->requiresAction ? '1' : '0',
         ]);
     }
 
@@ -104,6 +112,7 @@ final class Finding
         $guideUrl = $data['guideUrl'] ?? '';
         $autoFixed = $data['autoFixed'] ?? false;
         $confidence = $data['confidence'] ?? 'high';
+        $requiresAction = $data['requiresAction'] ?? false;
 
         return new self(
             id: is_string($id) ? $id : '',
@@ -117,6 +126,7 @@ final class Finding
             guideUrl: is_string($guideUrl) ? $guideUrl : '',
             autoFixed: is_bool($autoFixed) ? $autoFixed : false,
             confidence: is_string($confidence) ? $confidence : 'high',
+            requiresAction: is_bool($requiresAction) ? $requiresAction : false,
         );
     }
 }

@@ -92,6 +92,55 @@ final class FindingCollectorTest extends TestCase
         self::assertSame($original->line, $restored->line);
     }
 
+    public function test_requires_action_is_optional_but_survives_identity_and_jsonl_round_trips(): void
+    {
+        $collector = new FindingCollector;
+        $ordinary = $collector->add('rule.ordinary', 'medium', 13, 'app/Example.php', 2, 'Review this later.');
+        $required = $collector->add(
+            'rule.required',
+            'medium',
+            13,
+            'app/Example.php',
+            3,
+            'Implement this now.',
+            requiresAction: true,
+        );
+
+        self::assertArrayNotHasKey('requiresAction', $ordinary->toArray());
+        self::assertTrue($required->toArray()['requiresAction'] ?? false);
+        self::assertTrue(Finding::fromArray($required->toArray())->requiresAction);
+        self::assertNotSame(
+            $required->identity(),
+            $collector->add('rule.required', 'medium', 13, 'app/Example.php', 3, 'Implement this now.')->identity(),
+        );
+
+        $directory = sys_get_temp_dir().'/laravel-upgrade-requires-action-'.bin2hex(random_bytes(8));
+        mkdir($directory, 0777, true);
+        $path = $directory.'/findings.jsonl';
+
+        try {
+            $requiredOnly = new FindingCollector;
+            $requiredOnly->add(
+                'rule.required',
+                'medium',
+                13,
+                'app/Example.php',
+                3,
+                'Implement this now.',
+                requiresAction: true,
+            );
+            $requiredOnly->writeJsonl($path);
+            $lines = file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+            self::assertIsArray($lines);
+            $decoded = json_decode($lines[0], true, flags: JSON_THROW_ON_ERROR);
+            self::assertIsArray($decoded);
+            self::assertTrue($decoded['requiresAction'] ?? false);
+        } finally {
+            unlink($path);
+            rmdir($directory);
+        }
+    }
+
     public function test_jsonl_writes_append_unique_findings_without_colliding_ids(): void
     {
         $directory = sys_get_temp_dir().'/laravel-upgrade-findings-'.bin2hex(random_bytes(8));

@@ -6,6 +6,7 @@ namespace MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step;
 
 use Closure;
 use JsonException;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Advisory\ContractTodoScanner;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Advisory\FindingAnnotator;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Advisory\PhpStanConfigGenerator;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Advisory\ProjectAdvisor;
@@ -31,6 +32,7 @@ final class AdvisoryStep implements StepInterface
         private readonly PhpStanConfigGenerator $configGenerator = new PhpStanConfigGenerator,
         ?callable $projectAdvisorFactory = null,
         private readonly ProjectConfigReader $projectConfigReader = new ProjectConfigReader,
+        private readonly ContractTodoScanner $contractTodoScanner = new ContractTodoScanner,
     ) {
         if ($projectAdvisorFactory === null) {
             $this->projectAdvisorFactory = static fn (string $configDirectory, int $targetMajor): ProjectAdvisor => new ProjectAdvisor($configDirectory, $targetMajor);
@@ -151,7 +153,13 @@ final class AdvisoryStep implements StepInterface
             $advisor = ($this->projectAdvisorFactory)($context->workingDirectory.'/config', $context->toMajor());
 
             $advisor->scan($advisorCollector);
-            $collector = $this->mergeFindings($phpstanCollector->all(), $advisorCollector->all());
+            $contractCollector = new FindingCollector;
+            $this->contractTodoScanner->scan($context->workingDirectory, $context->toMajor(), $contractCollector);
+            $collector = $this->mergeFindings(
+                $phpstanCollector->all(),
+                $advisorCollector->all(),
+                $contractCollector->all(),
+            );
             $findings = $collector->all();
             $serializedFindings = array_map(
                 static fn (Finding $finding): array => $finding->toArray(),
@@ -446,13 +454,14 @@ final class AdvisoryStep implements StepInterface
     /**
      * @param  list<Finding>  $phpstan
      * @param  list<Finding>  $advisor
+     * @param  list<Finding>  $contract
      */
-    private function mergeFindings(array $phpstan, array $advisor): FindingCollector
+    private function mergeFindings(array $phpstan, array $advisor, array $contract = []): FindingCollector
     {
         $collector = new FindingCollector;
         $seen = [];
 
-        foreach (array_merge($phpstan, $advisor) as $finding) {
+        foreach (array_merge($phpstan, $advisor, $contract) as $finding) {
             $key = $finding->identity();
 
             if (isset($seen[$key])) {

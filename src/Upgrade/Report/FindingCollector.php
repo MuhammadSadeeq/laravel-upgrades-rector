@@ -30,6 +30,7 @@ final class FindingCollector
         string $guideUrl = '',
         bool $autoFixed = false,
         string $confidence = 'high',
+        bool $requiresAction = false,
     ): Finding {
         $canonicalKey = $this->canonicalKey(
             $ruleId,
@@ -42,6 +43,7 @@ final class FindingCollector
             $guideUrl,
             $autoFixed,
             $confidence,
+            $requiresAction,
         );
 
         foreach ($this->findings as $existing) {
@@ -56,6 +58,7 @@ final class FindingCollector
                 $existing->guideUrl,
                 $existing->autoFixed,
                 $existing->confidence,
+                $existing->requiresAction,
             ) === $canonicalKey) {
                 return $existing;
             }
@@ -73,6 +76,7 @@ final class FindingCollector
             guideUrl: $guideUrl,
             autoFixed: $autoFixed,
             confidence: $confidence,
+            requiresAction: $requiresAction,
         );
 
         $this->findings[] = $finding;
@@ -93,6 +97,7 @@ final class FindingCollector
             guideUrl: $finding->guideUrl,
             autoFixed: $finding->autoFixed,
             confidence: $finding->confidence,
+            requiresAction: $finding->requiresAction,
         );
     }
 
@@ -239,6 +244,7 @@ final class FindingCollector
                 $finding->guideUrl,
                 $finding->autoFixed,
                 $finding->confidence,
+                $finding->requiresAction,
             );
 
             if (isset($seen[$key])) {
@@ -263,6 +269,7 @@ final class FindingCollector
         string $guideUrl,
         bool $autoFixed,
         string $confidence,
+        bool $requiresAction,
     ): string {
         return (new Finding(
             id: '',
@@ -276,6 +283,7 @@ final class FindingCollector
             guideUrl: $guideUrl,
             autoFixed: $autoFixed,
             confidence: $confidence,
+            requiresAction: $requiresAction,
         ))->identity();
     }
 
@@ -329,6 +337,7 @@ final class FindingCollector
             guideUrl: $finding->guideUrl,
             autoFixed: $finding->autoFixed,
             confidence: $finding->confidence,
+            requiresAction: $finding->requiresAction,
         );
     }
 }

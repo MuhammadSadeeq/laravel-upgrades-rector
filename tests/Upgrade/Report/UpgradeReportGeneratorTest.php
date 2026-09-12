@@ -81,6 +81,111 @@ final class UpgradeReportGeneratorTest extends TestCase
         self::assertSame('low', $finding['confidence'] ?? null);
     }
 
+    public function test_report_json_preserves_required_action_findings(): void
+    {
+        mkdir($this->directory.'/.laravel-upgrade', 0777, true);
+        $collector = new FindingCollector;
+        $collector->add(
+            'laravelUpgrade.contractTodo',
+            'high',
+            13,
+            'app/Store.php',
+            8,
+            'A generated contract marker remains.',
+            'Implement the contract method.',
+            'https://laravel.com/docs/13.x/upgrade',
+            requiresAction: true,
+        );
+        $collector->writeJsonl($this->directory.'/.laravel-upgrade/findings.jsonl');
+
+        (new UpgradeReportGenerator)->generate(new UpgradeContext(
+            $this->directory,
+            new UpgradePlan(12, 13),
+            'run-required-action',
+        ));
+
+        $contents = file_get_contents($this->directory.'/.laravel-upgrade/report.json');
+        self::assertIsString($contents);
+        $report = json_decode($contents, true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($report);
+        $findings = $report['findings'] ?? null;
+        self::assertIsArray($findings);
+        $finding = $findings[0] ?? null;
+        self::assertIsArray($finding);
+        self::assertTrue($finding['requiresAction'] ?? false);
+    }
+
+    public function test_manual_actions_include_required_medium_findings_and_exclude_auto_fixed_findings(): void
+    {
+        mkdir($this->directory, 0777, true);
+        $writer = new ReportWriter;
+        $writer->writeMarkdownReport([
+            'project' => ['from' => 12, 'to' => 13],
+            'findings' => [
+                [
+                    'ruleId' => 'rule.autoFixedHigh',
+                    'severity' => 'high',
+                    'file' => 'app/Fixed.php',
+                    'line' => 4,
+                    'message' => 'This high finding was fixed automatically.',
+                    'action' => 'No manual action should be shown.',
+                    'autoFixed' => true,
+                ],
+                [
+                    'ruleId' => 'rule.requiredMedium',
+                    'severity' => 'medium',
+                    'file' => 'app/Contract.php',
+                    'line' => 6,
+                    'message' => 'This medium finding requires action.',
+                    'action' => 'Implement the contract method.',
+                    'requiresAction' => true,
+                    'autoFixed' => false,
+                ],
+                [
+                    'ruleId' => 'rule.manualHigh',
+                    'severity' => 'high',
+                    'file' => 'app/Manual.php',
+                    'line' => 5,
+                    'message' => 'This high finding remains manual.',
+                    'action' => 'Fix the high finding.',
+                    'autoFixed' => false,
+                ],
+                [
+                    'ruleId' => 'rule.advisoryMedium',
+                    'severity' => 'medium',
+                    'file' => 'app/Advisory.php',
+                    'line' => 7,
+                    'message' => 'This medium finding is advisory only.',
+                    'action' => 'Consider this advisory.',
+                    'autoFixed' => false,
+                ],
+            ],
+            'steps' => [],
+            'dependencies' => [],
+            'codeChanges' => [],
+            'skeleton' => [],
+            'verification' => [],
+            'whatToolDidNotDo' => [],
+        ], $this->directory.'/UPGRADE-REPORT.md');
+
+        $markdown = (string) file_get_contents($this->directory.'/UPGRADE-REPORT.md');
+        $manualStart = strpos($markdown, "## Manual actions\n\n");
+        $dependenciesStart = strpos($markdown, "## Dependencies\n\n");
+        self::assertIsInt($manualStart);
+        self::assertIsInt($dependenciesStart);
+        $manual = substr($markdown, $manualStart, $dependenciesStart - $manualStart);
+        self::assertStringContainsString('This high finding remains manual.', $manual);
+        self::assertStringContainsString('This medium finding requires action.', $manual);
+        self::assertStringNotContainsString('This high finding was fixed automatically.', $manual);
+        self::assertStringNotContainsString('This medium finding is advisory only.', $manual);
+        self::assertStringNotContainsString('None identified.', $manual);
+        $highPosition = strpos($manual, 'This high finding remains manual.');
+        $mediumPosition = strpos($manual, 'This medium finding requires action.');
+        self::assertIsInt($highPosition);
+        self::assertIsInt($mediumPosition);
+        self::assertLessThan($mediumPosition, $highPosition);
+    }
+
     public function test_report_metadata_uses_the_overall_plan_during_a_later_transition(): void
     {
         mkdir($this->directory.'/.laravel-upgrade', 0777, true);
