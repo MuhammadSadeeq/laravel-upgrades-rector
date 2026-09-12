@@ -124,6 +124,10 @@ final class ToCommand extends Command
         }
 
         if ($detected->major === $targetMajor) {
+            if (! $this->canReturnNoOp($input, $style, $workingDirectory, $targetMajor, $planMode)) {
+                return Command::FAILURE;
+            }
+
             $style->success(sprintf('Already on Laravel %d — nothing to do.', $targetMajor));
 
             return Command::SUCCESS;
@@ -246,6 +250,54 @@ final class ToCommand extends Command
         $resolved = realpath($directory);
 
         return $resolved !== false && is_dir($resolved) ? $resolved : null;
+    }
+
+    private function canReturnNoOp(
+        InputInterface $input,
+        SymfonyStyle $style,
+        string $workingDirectory,
+        int $targetMajor,
+        bool $planMode,
+    ): bool {
+        $stateStore = new StateStore($workingDirectory);
+
+        if (! is_file($stateStore->path())) {
+            return true;
+        }
+
+        $state = $stateStore->load();
+
+        if ($state === null) {
+            if (! $planMode && (bool) $input->getOption('reset')) {
+                $stateStore->reset();
+
+                return true;
+            }
+
+            $style->error(sprintf(
+                'Laravel %d is installed, but the upgrade journal is corrupt. Repair it or pass --reset to discard it explicitly.',
+                $targetMajor,
+            ));
+
+            return false;
+        }
+
+        if (($state['status'] ?? null) === StateStore::STATUS_COMPLETED) {
+            return true;
+        }
+
+        if (! $planMode && (bool) $input->getOption('reset')) {
+            $stateStore->reset();
+
+            return true;
+        }
+
+        $style->error(sprintf(
+            'Laravel %d is installed, but an interrupted upgrade journal remains. Run continue to finish it or pass --reset to discard it.',
+            $targetMajor,
+        ));
+
+        return false;
     }
 
     private function targetMajor(InputInterface $input): ?int

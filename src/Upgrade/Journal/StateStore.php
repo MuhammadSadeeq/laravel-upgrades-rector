@@ -64,6 +64,7 @@ final class StateStore
      */
     public function start(UpgradePlan $plan, ?string $runId = null, array $options = []): array
     {
+        $this->assertOptionSelectionMatchesPlan($plan, $options);
         $existing = $this->load();
 
         if (! $this->planMode && is_file($this->path()) && $existing === null) {
@@ -87,10 +88,12 @@ final class StateStore
             }
 
             if ($existingStatus !== self::STATUS_COMPLETED && $existingTarget === $plan->targetMajor) {
+                $this->assertPlanSelectionCompatible($plan, $existing);
+
                 if ($options !== []) {
                     $existing['options'] = array_replace(
                         is_array($existing['options'] ?? null) ? $existing['options'] : [],
-                        self::sanitizeOptions($options),
+                        $this->operationalOptions($options),
                     );
                     $this->touch($existing);
                     $this->persist($existing);
@@ -110,10 +113,13 @@ final class StateStore
             'currentTransition' => $transitions === []
                 ? null
                 : UpgradePlan::transitionLabel($plan->currentMajor, $transitions[0]),
+            'fromStepTransition' => $plan->fromStep !== null && $transitions !== []
+                ? UpgradePlan::transitionLabel($plan->currentMajor, $transitions[0])
+                : null,
             'completedSteps' => [],
             'changedFiles' => [],
             'findingsCount' => 0,
-            'options' => self::sanitizeOptions($options),
+            'options' => $this->initialOptions($plan, $options),
             'status' => $plan->isNoOp() ? self::STATUS_COMPLETED : self::STATUS_RUNNING,
             'startedAt' => $now,
             'updatedAt' => $now,
@@ -142,10 +148,12 @@ final class StateStore
      */
     public function updateOptions(UpgradePlan $plan, array $options): array
     {
+        $this->assertOptionSelectionMatchesPlan($plan, $options);
         $state = $this->requireState($plan);
+        $this->assertPlanSelectionCompatible($plan, $state);
         $state['options'] = array_replace(
             is_array($state['options'] ?? null) ? $state['options'] : [],
-            self::sanitizeOptions($options),
+            $this->operationalOptions($options),
         );
         $this->touch($state);
         $this->persist($state);
@@ -235,6 +243,67 @@ final class StateStore
         }
 
         return self::sanitizeOptions($options);
+    }
+
+    /**
+     * Return the transition to which an original --from-step was bound.
+     *
+     * Journals written before this metadata existed can still be resumed when
+     * their completed-step keys identify an earlier transition. An ambiguous
+     * journal deliberately returns null so callers can resume the full active
+     * transition instead of silently skipping required work.
+     *
+     * @param  array<string, mixed>  $state
+     */
+    public function originalFirstTransition(array $state): ?string
+    {
+        $recorded = $state['fromStepTransition'] ?? null;
+
+        if (is_string($recorded) && preg_match('/^(\d+)->(\d+)$/', $recorded, $matches) === 1
+            && (int) $matches[2] === (int) $matches[1] + 1) {
+            return $recorded;
+        }
+
+        $completed = $state['completedSteps'] ?? null;
+
+        if (! is_array($completed)) {
+            return null;
+        }
+
+        $firstTransition = null;
+        $firstFromMajor = null;
+        $activeFromMajor = null;
+
+        $active = $state['currentTransition'] ?? null;
+
+        if (is_string($active)
+            && preg_match('/^(\d+)->(\d+)$/', $active, $activeMatches) === 1) {
+            $activeFromMajor = (int) $activeMatches[1];
+        }
+
+        foreach (array_keys($completed) as $transition) {
+            if (! is_string($transition)
+                || preg_match('/^(\d+)->(\d+)$/', $transition, $matches) !== 1
+                || (int) $matches[2] !== (int) $matches[1] + 1) {
+                continue;
+            }
+
+            $fromMajor = (int) $matches[1];
+
+            if ($firstFromMajor === null || $fromMajor < $firstFromMajor) {
+                $firstFromMajor = $fromMajor;
+                $firstTransition = $transition;
+            }
+        }
+
+        // A legacy journal with only the active transition recorded does not
+        // prove that this was the original first transition. Treat it as
+        // ambiguous and resume the complete active sequence.
+        if ($firstFromMajor !== null && $activeFromMajor !== null && $firstFromMajor >= $activeFromMajor) {
+            return null;
+        }
+
+        return $firstTransition;
     }
 
     /** @param array<mixed> $values */
@@ -568,6 +637,14 @@ final class StateStore
             return false;
         }
 
+        if (array_key_exists('fromStepTransition', $state)
+            && $state['fromStepTransition'] !== null
+            && (! is_string($state['fromStepTransition'])
+                || preg_match('/^(\d+)->(\d+)$/', $state['fromStepTransition'], $matches) !== 1
+                || (int) $matches[2] !== (int) $matches[1] + 1)) {
+            return false;
+        }
+
         foreach ($state['completedSteps'] as $transition => $steps) {
             if (! is_string($transition)
                 || preg_match('/^\d+->\d+$/', $transition) !== 1
@@ -622,6 +699,190 @@ final class StateStore
     }
 
     /**
+     * Ensure a resumed journal is evaluated with the same selected steps it
+     * used when it was created. A skipped entry is still a journaled result,
+     * so silently changing --from-step or --skip-step would reinterpret work
+     * that has already been recorded.
+     *
+     * @param  array<string, mixed>  $state
+     */
+    private function assertPlanSelectionCompatible(UpgradePlan $plan, array $state): void
+    {
+        if (($state['status'] ?? null) === self::STATUS_COMPLETED) {
+            return;
+        }
+
+        $activeTransition = $state['currentTransition'] ?? null;
+
+        if (! is_string($activeTransition)
+            || preg_match('/^(\d+)->(\d+)$/', $activeTransition, $matches) !== 1) {
+            throw new StateConflictException('The active upgrade journal has no valid transition for plan selection.');
+        }
+
+        $transitionTarget = (int) $matches[2];
+
+        try {
+            $requestedSteps = $plan->stepsForTransition($transitionTarget);
+        } catch (\Throwable $exception) {
+            throw new StateConflictException('The requested plan does not contain the journal\'s active transition.');
+        }
+
+        $storedOptions = self::optionsFromState($state['options'] ?? null);
+        $storedSkipSteps = $this->selectionSkipSteps($storedOptions['skipSteps'] ?? []);
+
+        $storedOriginalFromStep = $storedOptions['fromStep'] ?? null;
+
+        if ($storedOriginalFromStep !== null && ! is_string($storedOriginalFromStep)) {
+            throw new StateConflictException('The active upgrade journal has an invalid from-step selection.');
+        }
+
+        $storedOriginalFromStep = $storedOriginalFromStep === null
+            ? null
+            : trim($storedOriginalFromStep);
+
+        $storedFromStep = $storedOriginalFromStep;
+        $originalTransition = $this->originalFirstTransition($state);
+
+        if ($storedFromStep !== null && $originalTransition !== $activeTransition) {
+            $storedFromStep = null;
+        }
+
+        try {
+            $storedPlan = new UpgradePlan(
+                $plan->currentMajor,
+                $plan->targetMajor,
+                false,
+                $storedFromStep,
+                $storedSkipSteps,
+                $plan->supportPolicy(),
+            );
+            $storedSkipSteps = $this->canonicalSkipSteps($storedPlan);
+            $storedSteps = $storedPlan->stepsForTransition($transitionTarget);
+        } catch (\Throwable $exception) {
+            throw new StateConflictException('The active upgrade journal has an invalid step selection.', 0, $exception);
+        }
+
+        $requestedSkipSteps = $this->canonicalSkipSteps($plan);
+
+        if ($storedSkipSteps !== $requestedSkipSteps || $storedSteps !== $requestedSteps) {
+            throw new StateConflictException(sprintf(
+                'The active upgrade journal was created with a different step selection for %s; refusing to reinterpret completed or skipped work.',
+                $activeTransition,
+            ));
+        }
+    }
+
+    /**
+     * Validate selection fields supplied as runtime options against the plan.
+     * These fields are immutable journal metadata; operational overrides are
+     * intentionally handled separately.
+     *
+     * @param  array<string, mixed>  $options
+     */
+    private function assertOptionSelectionMatchesPlan(UpgradePlan $plan, array $options): void
+    {
+        $safeOptions = self::sanitizeOptions($options);
+
+        if (array_key_exists('fromStep', $safeOptions)) {
+            $requestedFromStep = $safeOptions['fromStep'];
+
+            if (! is_string($requestedFromStep) || trim($requestedFromStep) !== $plan->fromStep) {
+                throw new StateConflictException('The from-step option does not match the requested upgrade plan.');
+            }
+        }
+
+        if (array_key_exists('skipSteps', $safeOptions)) {
+            $rawSkipSteps = $this->selectionSkipSteps($safeOptions['skipSteps']);
+
+            try {
+                $requestedPlan = new UpgradePlan(
+                    $plan->currentMajor,
+                    $plan->targetMajor,
+                    false,
+                    null,
+                    $rawSkipSteps,
+                    $plan->supportPolicy(),
+                );
+            } catch (\Throwable $exception) {
+                throw new StateConflictException('The skip-step options do not match the requested upgrade plan.', 0, $exception);
+            }
+
+            if ($this->canonicalSkipSteps($requestedPlan) !== $this->canonicalSkipSteps($plan)) {
+                throw new StateConflictException('The skip-step options do not match the requested upgrade plan.');
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     * @return array<string, mixed>
+     */
+    private function initialOptions(UpgradePlan $plan, array $options): array
+    {
+        $safeOptions = self::sanitizeOptions($options);
+        unset($safeOptions['fromStep'], $safeOptions['skipSteps']);
+
+        if ($plan->fromStep !== null) {
+            $safeOptions['fromStep'] = $plan->fromStep;
+        }
+
+        // Keep an explicit empty list so the journal's plan selection is
+        // unambiguous even when the runner was called without run options.
+        $safeOptions['skipSteps'] = $plan->skipSteps;
+
+        return $safeOptions;
+    }
+
+    /**
+     * @param  array<string, mixed>  $options
+     * @return array<string, mixed>
+     */
+    private function operationalOptions(array $options): array
+    {
+        $safeOptions = self::sanitizeOptions($options);
+        unset($safeOptions['fromStep'], $safeOptions['skipSteps']);
+
+        return $safeOptions;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function canonicalSkipSteps(UpgradePlan $plan): array
+    {
+        return array_values(array_filter(
+            UpgradePlan::canonicalStepNames(),
+            static fn (string $step): bool => in_array($step, $plan->skipSteps, true),
+        ));
+    }
+
+    /**
+     * @return string|list<string>
+     */
+    private function selectionSkipSteps(mixed $value): string|array
+    {
+        if (is_string($value)) {
+            return $value;
+        }
+
+        if (! is_array($value)) {
+            throw new StateConflictException('The active upgrade journal has an invalid step selection.');
+        }
+
+        $steps = [];
+
+        foreach ($value as $key => $step) {
+            if (! is_int($key) || ! is_string($step)) {
+                throw new StateConflictException('The active upgrade journal has an invalid step selection.');
+            }
+
+            $steps[] = $step;
+        }
+
+        return $steps;
+    }
+
+    /**
      * @return array<string, mixed>
      */
     private function requireState(UpgradePlan $plan): array
@@ -645,6 +906,8 @@ final class StateStore
                 $plan->targetMajor,
             ));
         }
+
+        $this->assertPlanSelectionCompatible($plan, $state);
 
         return $state;
     }

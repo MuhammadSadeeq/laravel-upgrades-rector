@@ -19,6 +19,7 @@ use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Git\GitCheckpointService;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Journal\StateStore;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradeObserver;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradePlan;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradeRunner;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradeRunResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\BinaryResolver;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRunner;
@@ -146,6 +147,110 @@ final class CommandOrchestrationTest extends TestCase
         ]));
         self::assertSame([], $runtime->runs);
         self::assertFileDoesNotExist($this->directory.'/.laravel-upgrade/plan.json');
+    }
+
+    #[DataProvider('interruptedNoOpProvider')]
+    public function test_target_equal_commands_reject_an_interrupted_journal(
+        string $commandName,
+        string $failedStep,
+    ): void {
+        $steps = [];
+
+        foreach (UpgradePlan::canonicalStepNames() as $name) {
+            $steps[] = new TargetInstalledFailureStep($name, $failedStep);
+        }
+
+        $initialRuntime = new ExecutingUpgradeRuntime($steps);
+        $initial = $initialRuntime->run(
+            new UpgradePlan(10, 11),
+            $this->directory,
+            ['noGit' => true],
+        );
+
+        self::assertTrue($initial->isFailure());
+        self::assertSame($failedStep, $initial->failedStep);
+
+        file_put_contents($this->directory.'/vendor/composer/installed.json', json_encode([
+            'packages' => [['name' => 'laravel/framework', 'version' => 'v11.0.0']],
+        ], JSON_THROW_ON_ERROR));
+        $store = new StateStore($this->directory);
+        $before = file_get_contents($store->path());
+        self::assertIsString($before);
+
+        $runtime = new RecordingRuntime;
+        $command = $commandName === 'to'
+            ? new ToCommand($runtime)
+            : new PlanCommand($runtime);
+        $tester = new CommandTester($command);
+
+        self::assertSame(1, $tester->execute([
+            'target-major' => '11',
+            '--working-dir' => $this->directory,
+            '--no-interaction' => true,
+        ]));
+        self::assertStringContainsString('interrupted upgrade journal', $tester->getDisplay());
+        self::assertSame([], $runtime->runs);
+        self::assertSame($before, file_get_contents($store->path()));
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function interruptedNoOpProvider(): iterable
+    {
+        foreach (['to', 'plan'] as $command) {
+            foreach (['skeleton', 'verify'] as $step) {
+                yield $command.'/'.$step => [$command, $step];
+            }
+        }
+    }
+
+    #[DataProvider('targetEqualCorruptJournalProvider')]
+    public function test_target_equal_commands_reject_a_corrupt_journal_without_mutation(string $commandName): void
+    {
+        file_put_contents($this->directory.'/vendor/composer/installed.json', json_encode([
+            'packages' => [['name' => 'laravel/framework', 'version' => 'v11.0.0']],
+        ], JSON_THROW_ON_ERROR));
+        mkdir($this->directory.'/.laravel-upgrade', 0777, true);
+        $journalPath = $this->directory.'/.laravel-upgrade/state.json';
+        file_put_contents($journalPath, '{corrupt');
+        $before = file_get_contents($journalPath);
+        self::assertIsString($before);
+
+        $runtime = new RecordingRuntime;
+        $command = $commandName === 'to'
+            ? new ToCommand($runtime)
+            : new PlanCommand($runtime);
+        $tester = new CommandTester($command);
+
+        self::assertSame(1, $tester->execute([
+            'target-major' => '11',
+            '--working-dir' => $this->directory,
+            '--no-interaction' => true,
+        ]));
+        self::assertStringContainsString('journal is corrupt', $tester->getDisplay());
+        self::assertSame([], $runtime->runs);
+        self::assertSame($before, file_get_contents($journalPath));
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function targetEqualCorruptJournalProvider(): iterable
+    {
+        yield 'to' => ['to'];
+        yield 'plan' => ['plan'];
+    }
+
+    public function test_to_rejects_a_from_step_after_verify_before_starting_runtime(): void
+    {
+        $runtime = new RecordingRuntime;
+        $command = new CommandTester(new ToCommand($runtime));
+
+        self::assertSame(1, $command->execute([
+            'target-major' => '13',
+            '--from-step' => 'commit',
+            '--working-dir' => $this->directory,
+            '--no-interaction' => true,
+        ]));
+        self::assertCount(0, $runtime->runs);
+        self::assertFileDoesNotExist($this->directory.'/.laravel-upgrade/state.json');
     }
 
     public function test_version_detector_prefers_installed_then_lock_then_manifest_with_warning(): void
@@ -327,6 +432,77 @@ final class CommandOrchestrationTest extends TestCase
         self::assertFalse($stateOptions['noTests'] ?? null);
     }
 
+    public function test_continue_retries_required_steps_after_a_later_transition_failure(): void
+    {
+        $steps = [];
+
+        foreach (UpgradePlan::canonicalStepNames() as $name) {
+            $steps[] = new ContinueProbeStep($name);
+        }
+
+        $runtime = new ExecutingUpgradeRuntime($steps);
+        $initial = $runtime->run(
+            new UpgradePlan(10, 13, false, 'code'),
+            $this->directory,
+            ['fromStep' => 'code', 'skipSteps' => []],
+        );
+
+        self::assertTrue($initial->isFailure());
+        self::assertSame('11->12', $initial->failedTransition);
+
+        // Remove the new binding field to exercise conservative recovery of a
+        // pre-existing schema-v1 journal through the actual ContinueCommand.
+        $store = new StateStore($this->directory);
+        $legacyState = $store->load();
+        self::assertIsArray($legacyState);
+        unset($legacyState['fromStepTransition']);
+        file_put_contents($store->path(), json_encode($legacyState, JSON_THROW_ON_ERROR));
+
+        $continue = new CommandTester(new ContinueCommand($runtime));
+        self::assertSame(0, $continue->execute([
+            '--working-dir' => $this->directory,
+            '--no-interaction' => true,
+        ]), $continue->getDisplay());
+
+        self::assertCount(2, $runtime->plans);
+        self::assertSame(11, $runtime->plans[1]->currentMajor);
+        self::assertNull($runtime->plans[1]->fromStep);
+        self::assertSame(3, $steps[1]->calls, 'dependencies must retry the failed transition and then run the final transition');
+        self::assertSame(['11->12', '11->12', '12->13'], $steps[1]->transitions);
+        self::assertSame(2, $steps[2]->calls, 'install must run in both transitions after the dependency recovery');
+        self::assertFileDoesNotExist($this->directory.'/.laravel-upgrade/state.json');
+    }
+
+    public function test_continue_preserves_from_step_when_the_original_transition_failed(): void
+    {
+        $steps = [];
+
+        foreach (UpgradePlan::canonicalStepNames() as $name) {
+            $steps[] = new OriginalTransitionFailureStep($name);
+        }
+
+        $runtime = new ExecutingUpgradeRuntime($steps);
+        $initial = $runtime->run(
+            new UpgradePlan(10, 13, false, 'code'),
+            $this->directory,
+            ['fromStep' => 'code', 'skipSteps' => []],
+        );
+
+        self::assertTrue($initial->isFailure());
+        self::assertSame('10->11', $initial->failedTransition);
+
+        $continue = new CommandTester(new ContinueCommand($runtime));
+        self::assertSame(0, $continue->execute([
+            '--working-dir' => $this->directory,
+            '--no-interaction' => true,
+        ]), $continue->getDisplay());
+
+        self::assertCount(2, $runtime->plans);
+        self::assertSame(10, $runtime->plans[1]->currentMajor);
+        self::assertSame('code', $runtime->plans[1]->fromStep);
+        self::assertFileDoesNotExist($this->directory.'/.laravel-upgrade/state.json');
+    }
+
     #[DataProvider('constraintPolicyResumeProvider')]
     public function test_continue_recomputes_or_resumes_the_constraint_policy(
         ?string $requestedPolicy,
@@ -448,6 +624,123 @@ final class CommandOrchestrationTest extends TestCase
         ksort($snapshot);
 
         return $snapshot;
+    }
+}
+
+/** @internal */
+final class ExecutingUpgradeRuntime implements UpgradeRuntimeInterface
+{
+    /** @var list<UpgradePlan> */
+    public array $plans = [];
+
+    /**
+     * @param  list<StepInterface>  $steps
+     */
+    public function __construct(private readonly array $steps) {}
+
+    public function run(
+        UpgradePlan $plan,
+        string $workingDirectory,
+        array $options = [],
+        ?UpgradeObserver $observer = null,
+    ): UpgradeRunResult {
+        $this->plans[] = $plan;
+
+        return (new UpgradeRunner(new StateStore($workingDirectory), $this->steps, $observer))
+            ->run($plan, $options);
+    }
+}
+
+/** @internal */
+final class ContinueProbeStep implements StepInterface
+{
+    public int $calls = 0;
+
+    /** @var list<string> */
+    public array $transitions = [];
+
+    private bool $failureConsumed = false;
+
+    public function __construct(private readonly string $stepName) {}
+
+    public function name(): string
+    {
+        return $this->stepName;
+    }
+
+    public function execute(UpgradeContext $context): StepResult
+    {
+        $this->calls++;
+        $this->transitions[] = $context->fromMajor().'->'.$context->toMajor();
+
+        if ($this->stepName === 'dependencies'
+            && $context->fromMajor() === 11
+            && ! $this->failureConsumed) {
+            $this->failureConsumed = true;
+
+            return StepResult::failed('dependency pause', exitCode: 3);
+        }
+
+        return StepResult::successful(message: $this->stepName.' completed');
+    }
+}
+
+/** @internal */
+final class TargetInstalledFailureStep implements StepInterface
+{
+    private bool $failureConsumed = false;
+
+    public function __construct(
+        private readonly string $stepName,
+        private readonly string $failureStep,
+    ) {}
+
+    public function name(): string
+    {
+        return $this->stepName;
+    }
+
+    public function execute(UpgradeContext $context): StepResult
+    {
+        unset($context);
+
+        if ($this->stepName === $this->failureStep && ! $this->failureConsumed) {
+            $this->failureConsumed = true;
+
+            return StepResult::failed($this->stepName.' pause', exitCode: 1);
+        }
+
+        return StepResult::successful(message: $this->stepName.' completed');
+    }
+}
+
+/** @internal */
+final class OriginalTransitionFailureStep implements StepInterface
+{
+    public int $calls = 0;
+
+    private bool $failureConsumed = false;
+
+    public function __construct(private readonly string $stepName) {}
+
+    public function name(): string
+    {
+        return $this->stepName;
+    }
+
+    public function execute(UpgradeContext $context): StepResult
+    {
+        $this->calls++;
+
+        if ($this->stepName === 'code'
+            && $context->fromMajor() === 10
+            && ! $this->failureConsumed) {
+            $this->failureConsumed = true;
+
+            return StepResult::failed('code pause', exitCode: 1);
+        }
+
+        return StepResult::successful(message: $this->stepName.' completed');
     }
 }
 

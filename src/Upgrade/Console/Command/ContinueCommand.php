@@ -95,10 +95,22 @@ final class ContinueCommand extends Command
             return Command::FAILURE;
         }
 
-        if ($current >= $target || ($state['currentTransition'] ?? null) !== UpgradePlan::transitionLabel($current, $current + 1)) {
+        $activeTransition = UpgradePlan::transitionLabel($current, $current + 1);
+
+        if ($current >= $target || ($state['currentTransition'] ?? null) !== $activeTransition) {
             $style->error('state.json does not describe a valid active one-major transition.');
 
             return Command::FAILURE;
+        }
+
+        // --from-step belongs to the first transition of the original run.
+        // Once an earlier transition is complete, rebuilding a plan from the
+        // journal's current major must not apply that boundary again. For old
+        // schema-v1 journals, StateStore infers the original transition from
+        // completed-step keys when possible; ambiguity fails closed by using
+        // the complete active transition.
+        if ($fromStep !== null && $store->originalFirstTransition($state) !== $activeTransition) {
+            $fromStep = null;
         }
 
         try {

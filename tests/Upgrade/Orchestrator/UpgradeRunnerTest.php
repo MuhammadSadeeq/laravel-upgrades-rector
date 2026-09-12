@@ -90,6 +90,31 @@ final class UpgradeRunnerTest extends TestCase
         ))));
     }
 
+    public function test_resume_at_a_later_transition_does_not_reapply_the_original_from_step(): void
+    {
+        $store = new StateStore($this->workingDirectory);
+        $initialSteps = $this->steps('dependencies', failureFrom: 11);
+        $initial = (new UpgradeRunner($store, $initialSteps))->run(
+            new UpgradePlan(10, 13, false, 'code'),
+        );
+
+        self::assertTrue($initial->isFailure());
+        self::assertSame('11->12', $initial->failedTransition);
+        $state = $store->load();
+        self::assertIsArray($state);
+        self::assertSame('10->11', $state['fromStepTransition'] ?? null);
+        self::assertSame(11, $state['currentMajor'] ?? null);
+
+        $resumedSteps = $this->steps();
+        $resumed = (new UpgradeRunner($store, $resumedSteps))->run(new UpgradePlan(11, 13));
+
+        self::assertTrue($resumed->success);
+        self::assertSame(['11->12', '12->13'], $resumed->completedTransitions);
+        self::assertSame(1, $resumedSteps[0]->calls, 'completed preflight must not be rerun in the failed transition');
+        self::assertSame(2, $resumedSteps[1]->calls, 'dependencies must be retried in the failed transition');
+        self::assertSame(2, $resumedSteps[2]->calls, 'install must run in both later transitions');
+    }
+
     public function test_global_skips_are_journaled_and_do_not_execute_steps(): void
     {
         $steps = $this->steps();
