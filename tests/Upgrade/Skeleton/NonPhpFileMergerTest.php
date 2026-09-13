@@ -145,6 +145,114 @@ final class NonPhpFileMergerTest extends TestCase
         self::assertNotContains('.editorconfig', $result['changed']);
     }
 
+    public function test_vite_conflict_resolution_artifact_is_applied_on_continue(): void
+    {
+        file_put_contents($this->directory.'/from/vite.config.js', "const port = 3000;\n");
+        file_put_contents($this->directory.'/to/vite.config.js', "const port = 5173;\n");
+        file_put_contents($this->directory.'/project/vite.config.js', "const port = 4000;\n");
+
+        $merger = new NonPhpFileMerger;
+        $first = $merger->sync(
+            $this->directory.'/project',
+            $this->directory.'/from',
+            $this->directory.'/to',
+        );
+        $artifact = $this->directory.'/project/.laravel-upgrade/merge/vite.config.js.merged';
+
+        self::assertSame(['vite.config.js'], $first['conflicts']);
+        self::assertFileExists($artifact);
+        self::assertFileExists($artifact.'.json');
+
+        file_put_contents($artifact, "const port = 4000;\nconst strict = true;\n");
+        $second = $merger->sync(
+            $this->directory.'/project',
+            $this->directory.'/from',
+            $this->directory.'/to',
+        );
+
+        self::assertSame([], $second['conflicts']);
+        self::assertSame(['vite.config.js'], $second['changed']);
+        self::assertSame(
+            "const port = 4000;\nconst strict = true;\n",
+            file_get_contents($this->directory.'/project/vite.config.js'),
+        );
+        self::assertFileDoesNotExist($artifact);
+        self::assertFileExists($artifact.'.json');
+    }
+
+    public function test_gitignore_resolution_restores_the_managed_artifact_entry(): void
+    {
+        file_put_contents($this->directory.'/from/.gitignore', "APP_ENV=base\n");
+        file_put_contents($this->directory.'/to/.gitignore', "APP_ENV=target\n");
+        file_put_contents($this->directory.'/project/.gitignore', "APP_ENV=project\n.laravel-upgrade/\n");
+
+        $merger = new NonPhpFileMerger;
+        $first = $merger->sync(
+            $this->directory.'/project',
+            $this->directory.'/from',
+            $this->directory.'/to',
+        );
+        $artifact = $this->directory.'/project/.laravel-upgrade/merge/.gitignore.merged';
+
+        self::assertSame(['.gitignore'], $first['conflicts']);
+        file_put_contents($artifact, "APP_ENV=resolved\n");
+
+        $second = $merger->sync(
+            $this->directory.'/project',
+            $this->directory.'/from',
+            $this->directory.'/to',
+        );
+
+        self::assertSame([], $second['conflicts']);
+        self::assertSame("APP_ENV=resolved\n.laravel-upgrade/\n", file_get_contents($this->directory.'/project/.gitignore'));
+    }
+
+    public function test_pending_non_php_resolution_blocks_when_the_project_file_is_deleted(): void
+    {
+        file_put_contents($this->directory.'/from/vite.config.js', "const port = 3000;\n");
+        file_put_contents($this->directory.'/to/vite.config.js', "const port = 5173;\n");
+        file_put_contents($this->directory.'/project/vite.config.js', '');
+
+        $merger = new NonPhpFileMerger;
+        $merger->sync($this->directory.'/project', $this->directory.'/from', $this->directory.'/to');
+        $artifact = $this->directory.'/project/.laravel-upgrade/merge/vite.config.js.merged';
+        $artifactBefore = file_get_contents($artifact);
+        $metadataBefore = file_get_contents($artifact.'.json');
+        self::assertIsString($artifactBefore);
+        self::assertIsString($metadataBefore);
+
+        self::assertTrue(unlink($this->directory.'/project/vite.config.js'));
+        $result = $merger->sync($this->directory.'/project', $this->directory.'/from', $this->directory.'/to');
+
+        self::assertSame(['vite.config.js'], $result['conflicts']);
+        self::assertFileDoesNotExist($this->directory.'/project/vite.config.js');
+        self::assertSame($artifactBefore, file_get_contents($artifact));
+        self::assertSame($metadataBefore, file_get_contents($artifact.'.json'));
+    }
+
+    public function test_pending_non_php_resolution_blocks_when_the_target_file_is_removed(): void
+    {
+        file_put_contents($this->directory.'/from/vite.config.js', "const port = 3000;\n");
+        file_put_contents($this->directory.'/to/vite.config.js', "const port = 5173;\n");
+        file_put_contents($this->directory.'/project/vite.config.js', "const port = 4000;\n");
+
+        $merger = new NonPhpFileMerger;
+        $merger->sync($this->directory.'/project', $this->directory.'/from', $this->directory.'/to');
+        $artifact = $this->directory.'/project/.laravel-upgrade/merge/vite.config.js.merged';
+        $artifactBefore = file_get_contents($artifact);
+        $metadataBefore = file_get_contents($artifact.'.json');
+        self::assertIsString($artifactBefore);
+        self::assertIsString($metadataBefore);
+
+        self::assertTrue(unlink($this->directory.'/to/vite.config.js'));
+        $result = $merger->sync($this->directory.'/project', $this->directory.'/from', $this->directory.'/to');
+
+        self::assertSame(['vite.config.js'], $result['conflicts']);
+        self::assertSame("const port = 4000;\n", file_get_contents($this->directory.'/project/vite.config.js'));
+        self::assertSame($artifactBefore, file_get_contents($artifact));
+        self::assertSame($metadataBefore, file_get_contents($artifact.'.json'));
+    }
+
     private function removeDirectory(string $directory): void
     {
         if (! is_dir($directory)) {

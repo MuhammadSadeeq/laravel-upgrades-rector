@@ -23,6 +23,11 @@ use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradeRunner;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradeRunResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\BinaryResolver;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRunner;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Report\UpgradeReportGenerator;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Skeleton\SkeletonRepository;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Skeleton\SkeletonStep;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\CommitStep;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\SkeletonSyncStep;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\StepInterface;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\StepResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\UpgradeContext;
@@ -30,10 +35,13 @@ use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\SupportPolicy;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Console\Tester\CommandTester;
+use Symfony\Component\Process\Process;
 
 final class CommandOrchestrationTest extends TestCase
 {
     private string $directory;
+
+    private string $snapshotDirectory = '';
 
     protected function setUp(): void
     {
@@ -50,6 +58,10 @@ final class CommandOrchestrationTest extends TestCase
     protected function tearDown(): void
     {
         $this->removeDirectory($this->directory);
+
+        if ($this->snapshotDirectory !== '') {
+            $this->removeDirectory($this->snapshotDirectory);
+        }
     }
 
     public function test_to_uses_real_plan_and_writes_only_plan_json_in_plan_mode(): void
@@ -430,6 +442,95 @@ final class CommandOrchestrationTest extends TestCase
         self::assertIsArray($stateOptions);
         self::assertArrayNotHasKey('apiToken', $stateOptions);
         self::assertFalse($stateOptions['noTests'] ?? null);
+    }
+
+    public function test_real_continue_applies_resolution_and_closes_checkpoint_report_and_journal(): void
+    {
+        $this->snapshotDirectory = sys_get_temp_dir().'/laravel-upgrade-command-snapshots-'.bin2hex(random_bytes(5));
+        mkdir($this->snapshotDirectory.'/10', 0777, true);
+        mkdir($this->snapshotDirectory.'/11', 0777, true);
+        file_put_contents($this->snapshotDirectory.'/MANIFEST.json', json_encode([
+            '10' => ['complete' => true],
+            '11' => ['complete' => true],
+        ], JSON_THROW_ON_ERROR));
+        file_put_contents($this->snapshotDirectory.'/10/custom.txt', "base\n");
+        file_put_contents($this->snapshotDirectory.'/11/custom.txt', "target\n");
+        file_put_contents($this->directory.'/custom.txt', "project\n");
+
+        foreach ([
+            ['git', 'init', '-q'],
+            ['git', 'config', 'user.name', 'Upgrade Test'],
+            ['git', 'config', 'user.email', 'upgrade@example.test'],
+            ['git', 'add', '.'],
+            ['git', 'commit', '-qm', 'baseline'],
+        ] as $arguments) {
+            (new Process($arguments, $this->directory))->mustRun();
+        }
+
+        $verification = new SkeletonContinueProbeState;
+        $runtime = new UpgradeRuntimeFactory(
+            stepFactory: function (
+                ProcessRunner $processRunner,
+                BinaryResolver $binaryResolver,
+                GitCheckpointService $git,
+            ) use ($verification): array {
+                unset($processRunner, $binaryResolver);
+                $steps = [];
+
+                foreach (UpgradePlan::canonicalStepNames() as $name) {
+                    if ($name === 'skeleton') {
+                        $steps[] = new SkeletonSyncStep(new SkeletonStep(new SkeletonRepository($this->snapshotDirectory)));
+                    } elseif ($name === 'commit') {
+                        $steps[] = new CommitStep($git, new UpgradeReportGenerator);
+                    } else {
+                        $steps[] = new SkeletonContinueProbeStep($name, $verification);
+                    }
+                }
+
+                return $steps;
+            },
+        );
+
+        $to = new CommandTester(new ToCommand($runtime));
+        self::assertSame(4, $to->execute([
+            'target-major' => '11',
+            '--working-dir' => $this->directory,
+            '--no-interaction' => true,
+        ]), $to->getDisplay());
+
+        $artifact = $this->directory.'/.laravel-upgrade/merge/custom.txt.merged';
+        self::assertFileExists($artifact);
+        file_put_contents($artifact, "resolved project and target\n");
+
+        $continue = new CommandTester(new ContinueCommand($runtime));
+        self::assertSame(0, $continue->execute([
+            '--working-dir' => $this->directory,
+            '--no-interaction' => true,
+        ]), $continue->getDisplay());
+
+        self::assertTrue($verification->sawChangedFiles);
+        self::assertSame("resolved project and target\n", file_get_contents($this->directory.'/custom.txt'));
+        self::assertFileDoesNotExist($artifact);
+        self::assertFileDoesNotExist($this->directory.'/.laravel-upgrade/state.json');
+
+        $committed = (new Process(['git', 'show', 'HEAD:custom.txt'], $this->directory));
+        $committed->mustRun();
+        self::assertSame("resolved project and target\n", $committed->getOutput());
+
+        $report = json_decode(
+            (string) file_get_contents($this->directory.'/.laravel-upgrade/report.json'),
+            true,
+            512,
+            JSON_THROW_ON_ERROR,
+        );
+        self::assertIsArray($report);
+        $findings = $report['findings'] ?? [];
+        self::assertIsArray($findings);
+        foreach ($findings as $finding) {
+            self::assertIsArray($finding);
+            self::assertNotSame('laravelUpgrade.skeletonMergeConflict', $finding['ruleId'] ?? null);
+        }
+        self::assertNotEmpty($report['resolvedFindings'] ?? []);
     }
 
     public function test_continue_retries_required_steps_after_a_later_transition_failure(): void
@@ -878,5 +979,36 @@ final class ConstraintPolicyCaptureStep implements StepInterface
         }
 
         return $manifest;
+    }
+}
+
+/** @internal */
+final class SkeletonContinueProbeState
+{
+    public bool $sawChangedFiles = false;
+}
+
+/** @internal */
+final class SkeletonContinueProbeStep implements StepInterface
+{
+    public function __construct(
+        private readonly string $stepName,
+        private readonly SkeletonContinueProbeState $state,
+    ) {}
+
+    public function name(): string
+    {
+        return $this->stepName;
+    }
+
+    public function execute(UpgradeContext $context): StepResult
+    {
+        if ($this->stepName === 'verify') {
+            $changedFiles = $context->option('changedFiles', []);
+            $this->state->sawChangedFiles = is_array($changedFiles)
+                && in_array('custom.txt', $changedFiles, true);
+        }
+
+        return StepResult::successful(message: $this->stepName.' completed');
     }
 }
