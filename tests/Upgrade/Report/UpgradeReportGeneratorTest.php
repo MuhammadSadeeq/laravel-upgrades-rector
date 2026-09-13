@@ -614,6 +614,622 @@ final class UpgradeReportGeneratorTest extends TestCase
         self::assertSame(['info', 'medium'], array_column($findings, 'severity'));
     }
 
+    public function test_completed_advisory_snapshot_retires_stale_jsonl_findings_on_regeneration(): void
+    {
+        mkdir($this->directory.'/.laravel-upgrade', 0777, true);
+        $generator = new UpgradeReportGenerator;
+        $context = new UpgradeContext($this->directory, new UpgradePlan(10, 11), 'snapshot-run');
+        $finding = $this->finding('contract-todo', 'laravelUpgrade.contractTodo', 11, 'Generated contract TODO remains.');
+        file_put_contents(
+            $this->directory.'/.laravel-upgrade/findings.jsonl',
+            json_encode($finding, JSON_THROW_ON_ERROR)."\n",
+        );
+
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                findingsCount: 1,
+                data: [
+                    'findings' => [$finding],
+                    'findingSnapshot' => $this->findingSnapshot(contract: [$finding]),
+                ],
+            ),
+        ));
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                data: [
+                    'findings' => [],
+                    'findingSnapshot' => $this->findingSnapshot(),
+                ],
+            ),
+        ));
+
+        $report = $this->readReport();
+        self::assertSame([], $report['findings'] ?? null);
+        $resolved = $report['resolvedFindings'] ?? null;
+        self::assertIsArray($resolved);
+        self::assertCount(1, $resolved);
+        $resolvedFinding = $resolved[0] ?? null;
+        self::assertIsArray($resolvedFinding);
+        self::assertSame('contract-todo', $resolvedFinding['id'] ?? null);
+
+        $generator->generate($context);
+        self::assertSame([], $this->readReport()['findings'] ?? null);
+        $generator->regenerate($this->directory);
+        self::assertStringNotContainsString(
+            'Generated contract TODO remains.',
+            (string) file_get_contents($this->directory.'/UPGRADE-REPORT.md'),
+        );
+    }
+
+    public function test_incomplete_and_repeated_failed_advisory_results_preserve_prior_findings(): void
+    {
+        mkdir($this->directory.'/.laravel-upgrade', 0777, true);
+        $generator = new UpgradeReportGenerator;
+        $context = new UpgradeContext($this->directory, new UpgradePlan(10, 11), 'failed-snapshot-run');
+        $prior = $this->finding('prior', 'laravelUpgrade.prior', 11, 'Prior advisory.');
+        $firstFailure = $this->finding('first-failure', 'laravelUpgrade.failure', 11, 'First failed review.');
+        $secondFailure = $this->finding('second-failure', 'laravelUpgrade.failure', 11, 'Corrected failed review.');
+
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                findingsCount: 1,
+                data: [
+                    'findings' => [$prior],
+                    'findingSnapshot' => $this->findingSnapshot(phpstan: [$prior]),
+                ],
+            ),
+        ));
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::failed(
+                findingsCount: 1,
+                data: ['findings' => [$firstFailure]],
+                exitCode: 2,
+            ),
+        ));
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::failed(
+                findingsCount: 1,
+                data: ['findings' => [$secondFailure]],
+                exitCode: 2,
+            ),
+        ));
+
+        $report = $this->readReport();
+        $findings = $report['findings'] ?? null;
+        self::assertIsArray($findings);
+        self::assertSame(
+            ['prior', 'first-failure', 'second-failure'],
+            array_column($findings, 'id'),
+        );
+
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                data: [
+                    'findings' => [],
+                    'findingSnapshot' => [
+                        'complete' => true,
+                        'sources' => [
+                            'phpstan' => [
+                                'scope' => 'transition',
+                                'complete' => false,
+                                'findings' => [],
+                            ],
+                        ],
+                    ],
+                ],
+            ),
+        ));
+
+        $report = $this->readReport();
+        $findings = $report['findings'] ?? null;
+        self::assertIsArray($findings);
+        self::assertSame(
+            ['prior', 'first-failure', 'second-failure'],
+            array_column($findings, 'id'),
+        );
+        self::assertSame([], $report['resolvedFindings'] ?? null);
+    }
+
+    public function test_complete_ownership_survives_partial_retry_and_resolves_findings_first_seen_there(): void
+    {
+        mkdir($this->directory.'/.laravel-upgrade', 0777, true);
+        $generator = new UpgradeReportGenerator;
+        $context = new UpgradeContext($this->directory, new UpgradePlan(10, 11), 'partial-history-run');
+        $completeFinding = $this->finding('complete', 'laravelUpgrade.phpstan', 11, 'Complete advisory.');
+        $partialFinding = $this->finding('partial', 'laravelUpgrade.phpstan', 11, 'Partial advisory.');
+
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                findingsCount: 1,
+                data: [
+                    'findings' => [$completeFinding],
+                    'findingSnapshot' => $this->findingSnapshot(phpstan: [$completeFinding]),
+                ],
+            ),
+        ));
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                findingsCount: 2,
+                data: [
+                    'findings' => [$completeFinding, $partialFinding],
+                    'findingSnapshot' => $this->findingSnapshot(
+                        phpstan: [$completeFinding, $partialFinding],
+                        transitionComplete: false,
+                    ),
+                ],
+            ),
+        ));
+
+        $report = $this->readReport();
+        self::assertSame(['complete', 'partial'], $this->findingIds($report['findings'] ?? null));
+
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                data: [
+                    'findings' => [],
+                    'findingSnapshot' => $this->findingSnapshot(),
+                ],
+            ),
+        ));
+
+        $report = $this->readReport();
+        self::assertSame([], $report['findings'] ?? null);
+        self::assertSame(['complete', 'partial'], $this->findingIds($report['resolvedFindings'] ?? null));
+    }
+
+    public function test_complete_ownership_survives_hard_failed_retry_until_a_clean_scan(): void
+    {
+        mkdir($this->directory.'/.laravel-upgrade', 0777, true);
+        $generator = new UpgradeReportGenerator;
+        $context = new UpgradeContext($this->directory, new UpgradePlan(10, 11), 'failed-history-run');
+        $completeFinding = $this->finding('complete', 'laravelUpgrade.phpstan', 11, 'Complete advisory.');
+        $failedFinding = $this->finding('failed', 'laravelUpgrade.phpstan', 11, 'Failed-attempt advisory.');
+
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                findingsCount: 1,
+                data: [
+                    'findings' => [$completeFinding],
+                    'findingSnapshot' => $this->findingSnapshot(phpstan: [$completeFinding]),
+                ],
+            ),
+        ));
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::failed(
+                message: 'Analysis interrupted.',
+                findingsCount: 1,
+                data: ['findings' => [$failedFinding]],
+                exitCode: 2,
+            ),
+        ));
+
+        $report = $this->readReport();
+        self::assertSame(['complete', 'failed'], $this->findingIds($report['findings'] ?? null));
+        self::assertSame([], $report['resolvedFindings'] ?? null);
+
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                data: [
+                    'findings' => [],
+                    'findingSnapshot' => $this->findingSnapshot(),
+                ],
+            ),
+        ));
+
+        $report = $this->readReport();
+        self::assertSame([], $report['findings'] ?? null);
+        self::assertSame(['complete', 'failed'], $this->findingIds($report['resolvedFindings'] ?? null));
+    }
+
+    public function test_strict_review_failed_snapshots_remain_authoritative_for_reconciliation(): void
+    {
+        mkdir($this->directory.'/.laravel-upgrade', 0777, true);
+        $generator = new UpgradeReportGenerator;
+        $context = new UpgradeContext($this->directory, new UpgradePlan(10, 11), 'strict-history-run');
+        $first = $this->finding('first', 'laravelUpgrade.phpstan', 11, 'First strict advisory.');
+        $second = $this->finding('second', 'laravelUpgrade.phpstan', 11, 'Second strict advisory.');
+        $strictData = static function (array $findings, array $snapshot): array {
+            return [
+                'findings' => $findings,
+                'findingSnapshot' => $snapshot,
+                'strictPolicy' => [
+                    'originalStatus' => 'ok',
+                    'check' => 'manual-review',
+                    'status' => 'review-required',
+                ],
+            ];
+        };
+
+        foreach ([[$first, 'First strict review.'], [$second, 'Second strict review.']] as [$finding, $message]) {
+            $generator->recordStep($context, new StepExecutionResult(
+                '10->11',
+                10,
+                11,
+                'advisories',
+                StepResult::failed(
+                    message: $message,
+                    findingsCount: 1,
+                    data: $strictData([$finding], $this->findingSnapshot(phpstan: [$finding])),
+                    exitCode: 1,
+                ),
+            ));
+        }
+
+        $report = $this->readReport();
+        self::assertSame(['second'], $this->findingIds($report['findings'] ?? null));
+        self::assertSame(['first'], $this->findingIds($report['resolvedFindings'] ?? null));
+    }
+
+    public function test_true_failed_snapshot_is_not_treated_as_authoritative(): void
+    {
+        mkdir($this->directory.'/.laravel-upgrade', 0777, true);
+        $generator = new UpgradeReportGenerator;
+        $context = new UpgradeContext($this->directory, new UpgradePlan(10, 11), 'fabricated-failure-run');
+        $prior = $this->finding('prior', 'laravelUpgrade.phpstan', 11, 'Prior advisory.');
+        $failed = $this->finding('failed', 'laravelUpgrade.phpstan', 11, 'Failed snapshot advisory.');
+
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                findingsCount: 1,
+                data: [
+                    'findings' => [$prior],
+                    'findingSnapshot' => $this->findingSnapshot(phpstan: [$prior]),
+                ],
+            ),
+        ));
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::failed(
+                message: 'Analysis failed.',
+                findingsCount: 1,
+                data: [
+                    'findings' => [$failed],
+                    'findingSnapshot' => $this->findingSnapshot(phpstan: [$failed]),
+                ],
+                exitCode: 2,
+            ),
+        ));
+
+        $report = $this->readReport();
+        self::assertSame(['prior', 'failed'], $this->findingIds($report['findings'] ?? null));
+        self::assertSame([], $report['resolvedFindings'] ?? null);
+    }
+
+    public function test_partial_advisory_snapshot_only_retires_the_scanned_source(): void
+    {
+        mkdir($this->directory.'/.laravel-upgrade', 0777, true);
+        $generator = new UpgradeReportGenerator;
+        $context = new UpgradeContext($this->directory, new UpgradePlan(10, 11), 'partial-snapshot-run');
+        $transitionFinding = $this->finding('transition', 'laravelUpgrade.phpstan', 11, 'Unscanned transition advisory.');
+        $contractFinding = $this->finding('contract', 'laravelUpgrade.contractTodo', 11, 'Scanned contract TODO.');
+
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                findingsCount: 2,
+                data: [
+                    'findings' => [$transitionFinding, $contractFinding],
+                    'findingSnapshot' => $this->findingSnapshot(
+                        phpstan: [$transitionFinding],
+                        contract: [$contractFinding],
+                    ),
+                ],
+            ),
+        ));
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                data: [
+                    'findings' => [],
+                    'findingSnapshot' => [
+                        'complete' => true,
+                        'sources' => [
+                            'phpstan' => [
+                                'scope' => 'transition',
+                                'complete' => false,
+                                'findings' => [],
+                            ],
+                            'contractTodo' => [
+                                'scope' => 'cumulative',
+                                'complete' => true,
+                                'findings' => [],
+                            ],
+                        ],
+                    ],
+                ],
+            ),
+        ));
+
+        $report = $this->readReport();
+        $findings = $report['findings'] ?? null;
+        $resolved = $report['resolvedFindings'] ?? null;
+        self::assertIsArray($findings);
+        self::assertIsArray($resolved);
+        self::assertContains('transition', array_column($findings, 'id'));
+        self::assertNotContains('contract', array_column($findings, 'id'));
+        self::assertContains('contract', array_column($resolved, 'id'));
+        self::assertNotContains('transition', array_column($resolved, 'id'));
+    }
+
+    public function test_completed_retry_after_failed_advisory_keeps_snapshot_ownership_for_resolution(): void
+    {
+        mkdir($this->directory.'/.laravel-upgrade', 0777, true);
+        $generator = new UpgradeReportGenerator;
+        $context = new UpgradeContext($this->directory, new UpgradePlan(10, 11), 'recovery-snapshot-run');
+        $finding = $this->finding('recovery', 'laravelUpgrade.recovery', 11, 'Recovery advisory.');
+
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                findingsCount: 1,
+                data: [
+                    'findings' => [$finding],
+                    'findingSnapshot' => $this->findingSnapshot(phpstan: [$finding]),
+                ],
+            ),
+        ));
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::failed(message: 'Analysis interrupted.', exitCode: 2),
+        ));
+
+        $report = $this->readReport();
+        $findings = $report['findings'] ?? null;
+        self::assertIsArray($findings);
+        self::assertContains('recovery', array_column($findings, 'id'));
+
+        $generator->recordStep($context, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                data: [
+                    'findings' => [],
+                    'findingSnapshot' => $this->findingSnapshot(),
+                ],
+            ),
+        ));
+
+        $report = $this->readReport();
+        self::assertSame([], $report['findings'] ?? null);
+        $resolved = $report['resolvedFindings'] ?? null;
+        self::assertIsArray($resolved);
+        self::assertContains('recovery', array_column($resolved, 'id'));
+    }
+
+    public function test_cumulative_contract_resolution_preserves_other_transitions_and_allows_reintroduction(): void
+    {
+        mkdir($this->directory.'/.laravel-upgrade', 0777, true);
+        $generator = new UpgradeReportGenerator;
+        $plan = new UpgradePlan(10, 13);
+        $oldContext = new UpgradeContext($this->directory, $plan, 'cumulative-run', activeFromMajor: 10, activeToMajor: 11);
+        $middleContext = new UpgradeContext($this->directory, $plan, 'cumulative-run', activeFromMajor: 11, activeToMajor: 12);
+        $finalContext = new UpgradeContext($this->directory, $plan, 'cumulative-run', activeFromMajor: 12, activeToMajor: 13);
+        $contract = $this->finding('contract-todo', 'laravelUpgrade.contractTodo', 11, 'Generated contract TODO remains.');
+        $priorTransition = $this->finding('prior-transition', 'laravelUpgrade.phpstan', 11, 'Prior transition advisory.');
+        $unrelated = $this->finding('unrelated', 'laravelUpgrade.verify', 11, 'Unrelated verification finding.');
+
+        $generator->recordStep($oldContext, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                findingsCount: 2,
+                data: [
+                    'findings' => [$priorTransition, $contract],
+                    'findingSnapshot' => $this->findingSnapshot(phpstan: [$priorTransition], contract: [$contract]),
+                ],
+            ),
+        ));
+        $generator->recordStep($oldContext, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'verify',
+            StepResult::successful(findingsCount: 1, data: ['findings' => [$unrelated]]),
+        ));
+        $generator->recordStep($middleContext, new StepExecutionResult(
+            '11->12',
+            11,
+            12,
+            'advisories',
+            StepResult::successful(
+                data: [
+                    'findings' => [],
+                    'findingSnapshot' => $this->findingSnapshot(),
+                ],
+            ),
+        ));
+
+        $report = $this->readReport();
+        $findings = $report['findings'] ?? null;
+        $resolved = $report['resolvedFindings'] ?? null;
+        self::assertIsArray($findings);
+        self::assertIsArray($resolved);
+        self::assertNotContains('contract-todo', array_column($findings, 'id'));
+        self::assertContains('prior-transition', array_column($findings, 'id'));
+        self::assertContains('unrelated', array_column($findings, 'id'));
+        self::assertContains('contract-todo', array_column($resolved, 'id'));
+
+        $generator->recordStep($finalContext, new StepExecutionResult(
+            '12->13',
+            12,
+            13,
+            'advisories',
+            StepResult::successful(
+                findingsCount: 1,
+                data: [
+                    'findings' => [$contract],
+                    'findingSnapshot' => $this->findingSnapshot(contract: [$contract]),
+                ],
+            ),
+        ));
+
+        $report = $this->readReport();
+        $findings = $report['findings'] ?? null;
+        $steps = $report['steps'] ?? null;
+        self::assertIsArray($findings);
+        self::assertIsArray($steps);
+        self::assertContains('contract-todo', array_column($findings, 'id'));
+        self::assertContains('prior-transition', array_column($findings, 'id'));
+        self::assertContains('unrelated', array_column($findings, 'id'));
+        self::assertCount(4, $steps);
+
+        $generator->generate($finalContext);
+        $generator->regenerate($this->directory);
+        $markdown = (string) file_get_contents($this->directory.'/UPGRADE-REPORT.md');
+        self::assertStringContainsString('Generated contract TODO remains.', $markdown);
+    }
+
+    public function test_incomplete_later_cumulative_scan_does_not_hide_a_reintroduced_finding(): void
+    {
+        mkdir($this->directory.'/.laravel-upgrade', 0777, true);
+        $generator = new UpgradeReportGenerator;
+        $plan = new UpgradePlan(10, 13);
+        $oldContext = new UpgradeContext($this->directory, $plan, 'cumulative-retry-run', activeFromMajor: 10, activeToMajor: 11);
+        $middleContext = new UpgradeContext($this->directory, $plan, 'cumulative-retry-run', activeFromMajor: 11, activeToMajor: 12);
+        $laterContext = new UpgradeContext($this->directory, $plan, 'cumulative-retry-run', activeFromMajor: 12, activeToMajor: 13);
+        $finding = $this->finding('reintroduced-contract', 'laravelUpgrade.contractTodo', 11, 'Reintroduced contract TODO.');
+
+        $generator->recordStep($oldContext, new StepExecutionResult(
+            '10->11',
+            10,
+            11,
+            'advisories',
+            StepResult::successful(
+                findingsCount: 1,
+                data: [
+                    'findings' => [$finding],
+                    'findingSnapshot' => $this->findingSnapshot(contract: [$finding]),
+                ],
+            ),
+        ));
+        $generator->recordStep($middleContext, new StepExecutionResult(
+            '11->12',
+            11,
+            12,
+            'advisories',
+            StepResult::successful(data: ['findingSnapshot' => $this->findingSnapshot()]),
+        ));
+        $generator->recordStep($middleContext, new StepExecutionResult(
+            '11->12',
+            11,
+            12,
+            'advisories',
+            StepResult::successful(
+                findingsCount: 1,
+                data: [
+                    'findings' => [$finding],
+                    'findingSnapshot' => $this->findingSnapshot(contract: [$finding]),
+                ],
+            ),
+        ));
+
+        $generator->recordStep($laterContext, new StepExecutionResult(
+            '12->13',
+            12,
+            13,
+            'advisories',
+            StepResult::successful(
+                data: [
+                    'findingSnapshot' => [
+                        'complete' => true,
+                        'sources' => [
+                            'phpstan' => [
+                                'scope' => 'transition',
+                                'complete' => true,
+                                'findings' => [],
+                            ],
+                            'projectAdvisor' => [
+                                'scope' => 'transition',
+                                'complete' => true,
+                                'findings' => [],
+                            ],
+                            'contractTodo' => [
+                                'scope' => 'cumulative',
+                                'complete' => false,
+                                'findings' => [],
+                            ],
+                        ],
+                    ],
+                ],
+            ),
+        ));
+
+        $report = $this->readReport();
+        self::assertContains('reintroduced-contract', $this->findingIds($report['findings'] ?? null));
+        self::assertContains('reintroduced-contract', $this->findingIds($report['resolvedFindings'] ?? null));
+    }
+
     public function test_regenerate_reads_canonical_json_and_writes_the_project_root_report(): void
     {
         mkdir($this->directory.'/.laravel-upgrade', 0777, true);
@@ -678,6 +1294,87 @@ final class UpgradeReportGeneratorTest extends TestCase
         self::assertIsString($composer);
 
         return $composer;
+    }
+
+    /** @return array<string, mixed> */
+    private function readReport(): array
+    {
+        $contents = file_get_contents($this->directory.'/.laravel-upgrade/report.json');
+        self::assertIsString($contents);
+        $decoded = json_decode($contents, true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($decoded);
+        $report = [];
+
+        foreach ($decoded as $key => $value) {
+            if (is_string($key)) {
+                $report[$key] = $value;
+            }
+        }
+
+        return $report;
+    }
+
+    /** @return list<string> */
+    private function findingIds(mixed $findings): array
+    {
+        self::assertIsArray($findings);
+        $ids = [];
+
+        foreach (array_column($findings, 'id') as $id) {
+            if (is_string($id)) {
+                $ids[] = $id;
+            }
+        }
+
+        return $ids;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $phpstan
+     * @param  list<array<string, mixed>>  $contract
+     * @param  list<array<string, mixed>>  $advisor
+     * @return array<string, mixed>
+     */
+    private function findingSnapshot(array $phpstan = [], array $contract = [], array $advisor = [], bool $transitionComplete = true): array
+    {
+        return [
+            'complete' => true,
+            'sources' => [
+                'phpstan' => [
+                    'scope' => 'transition',
+                    'complete' => $transitionComplete,
+                    'findings' => $phpstan,
+                ],
+                'projectAdvisor' => [
+                    'scope' => 'transition',
+                    'complete' => $transitionComplete,
+                    'findings' => $advisor,
+                ],
+                'contractTodo' => [
+                    'scope' => 'cumulative',
+                    'complete' => true,
+                    'findings' => $contract,
+                ],
+            ],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private function finding(string $id, string $ruleId, int $major, string $message): array
+    {
+        return [
+            'id' => $id,
+            'ruleId' => $ruleId,
+            'severity' => 'high',
+            'laravelVersion' => $major,
+            'file' => 'app/Example.php',
+            'line' => 4,
+            'message' => $message,
+            'action' => 'Review this finding.',
+            'guideUrl' => 'https://laravel.com/docs/'.$major.'.x/upgrade',
+            'autoFixed' => false,
+            'confidence' => 'high',
+        ];
     }
 
     private function removeDirectory(string $directory): void

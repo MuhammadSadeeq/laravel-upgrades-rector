@@ -22,6 +22,10 @@ final class UpgradeReportGenerator
 
     public const TOOL = PackageInfo::TOOL;
 
+    private const ADVISORY_STEP = 'advisories';
+
+    private const FINDING_SNAPSHOT = 'findingSnapshot';
+
     public function __construct(private readonly ReportWriter $writer = new ReportWriter) {}
 
     /**
@@ -40,6 +44,7 @@ final class UpgradeReportGenerator
         $report = $this->loadOrCreate($context, $path);
         $entry = $this->stepEntry($execution);
         $entries = $this->arrayValue($report, 'steps');
+        $previousEntries = $entries;
         $identity = $execution->transition."\0".$execution->step;
         $replaced = false;
         $resolvedFailedEntry = null;
@@ -55,14 +60,35 @@ final class UpgradeReportGenerator
 
             if ($existingIdentity === $identity) {
                 if (($existingEntry['status'] ?? null) === 'failed') {
-                    if (($entry['status'] ?? null) === 'failed') {
-                        $entries[$index] = $this->mergeStepEntry($existingEntry, $entry);
-                    } else {
+                    if (($entry['status'] ?? null) === 'failed'
+                        && $this->stringValue($entry['name'] ?? ($entry['step'] ?? null)) === self::ADVISORY_STEP
+                        && $this->isStrictReviewEntry($entry)
+                        && $this->isAuthoritativeAdvisoryEntry($entry)) {
+                        // Strict review can deliberately turn a complete
+                        // advisory scan into a failed wrapper. It is still
+                        // authoritative for finding reconciliation; retain
+                        // the normal failed-entry recovery metadata below.
                         $entries[$index] = $this->mergeStepEntry($existingEntry, $entry, false);
                         $resolvedFailedEntry = $existingEntry;
+                    } elseif (($entry['status'] ?? null) === 'failed') {
+                        $entries[$index] = $this->mergeStepEntry($existingEntry, $entry);
+                    } elseif (($entry['status'] ?? null) === 'ok'
+                        && $this->isAuthoritativeAdvisoryEntry($entry)) {
+                        $entries[$index] = $this->mergeStepEntry($existingEntry, $entry, false);
+                        $resolvedFailedEntry = $existingEntry;
+                    } else {
+                        // A skipped or incomplete retry cannot prove that
+                        // findings from the failed attempt are gone.
+                        $entries[$index] = $this->mergeStepEntry($existingEntry, $entry);
                     }
                 } else {
-                    $entries[$index] = $entry;
+                    $entries[$index] = $this->stringValue($existingEntry['name'] ?? ($existingEntry['step'] ?? null)) === self::ADVISORY_STEP
+                        ? $this->mergeStepEntry(
+                            $existingEntry,
+                            $entry,
+                            ! $this->isAuthoritativeAdvisoryEntry($entry),
+                        )
+                        : $entry;
                 }
 
                 $replaced = true;
@@ -81,6 +107,8 @@ final class UpgradeReportGenerator
             $this->readJsonl($directory.'/findings.jsonl'),
             $this->extractFindings($entry['data'] ?? []),
         );
+
+        $report = $this->reconcileAdvisorySnapshot($report, $previousEntries, $entry);
 
         if ($resolvedFailedEntry !== null) {
             $resolvedFindings = $this->extractFindings($resolvedFailedEntry['data'] ?? []);
@@ -303,6 +331,47 @@ final class UpgradeReportGenerator
         return $report;
     }
 
+    /** @param array<string, mixed> $entry */
+    private function isAuthoritativeAdvisoryEntry(array $entry): bool
+    {
+        if ($this->stringValue($entry['name'] ?? ($entry['step'] ?? null)) !== self::ADVISORY_STEP) {
+            return true;
+        }
+
+        $data = $entry['data'] ?? null;
+        $snapshot = is_array($data) ? ($data[self::FINDING_SNAPSHOT] ?? null) : null;
+
+        if (is_array($snapshot)) {
+            if (($snapshot['complete'] ?? null) !== true || ! is_array($snapshot['sources'] ?? null)) {
+                return false;
+            }
+
+            foreach ($snapshot['sources'] as $source) {
+                if (is_array($source) && ($source['complete'] ?? true) !== true) {
+                    return false;
+                }
+            }
+        }
+
+        return $this->advisorySnapshot($entry) !== null;
+    }
+
+    /** @param array<string, mixed> $entry */
+    private function isStrictReviewEntry(array $entry): bool
+    {
+        if (($entry['status'] ?? null) !== 'failed') {
+            return false;
+        }
+
+        $data = $entry['data'] ?? null;
+        $policy = is_array($data) ? ($data['strictPolicy'] ?? null) : null;
+
+        return is_array($policy)
+            && ($policy['originalStatus'] ?? null) === 'ok'
+            && ($policy['check'] ?? null) === 'manual-review'
+            && ($policy['status'] ?? null) === 'review-required';
+    }
+
     private function numericMajor(mixed $value): ?int
     {
         if (is_int($value)) {
@@ -512,6 +581,19 @@ final class UpgradeReportGenerator
                     continue;
                 }
 
+                if ($preserveFindings
+                    && $key === self::FINDING_SNAPSHOT
+                    && is_array($value)
+                    && is_array($entryData[$key])) {
+                    $entryData[$key] = $this->mergeFindingSnapshots(
+                        $this->stringKeyArray($value),
+                        $this->stringKeyArray($entryData[$key]),
+                        ($entry['status'] ?? null) !== 'ok',
+                    );
+
+                    continue;
+                }
+
                 if (in_array($key, ['git', 'gitRecovery'], true)
                     && is_array($value)
                     && is_array($entryData[$key])) {
@@ -591,6 +673,104 @@ final class UpgradeReportGenerator
     }
 
     /**
+     * Keep source ownership when a retry is incomplete. A later complete
+     * snapshot must still be able to reconcile findings that were emitted by
+     * the complete attempt before the incomplete retry replaced it.
+     *
+     * @param  array<string, mixed>  $existing
+     * @param  array<string, mixed>  $current
+     * @return array<string, mixed>
+     */
+    private function mergeFindingSnapshots(array $existing, array $current, bool $failedAttempt): array
+    {
+        $existingSources = $existing['sources'] ?? null;
+        $currentSources = $current['sources'] ?? null;
+
+        if (! is_array($existingSources) || ! is_array($currentSources)) {
+            return $current;
+        }
+
+        $mergedSources = $currentSources;
+
+        foreach ($existingSources as $sourceName => $existingSource) {
+            if (! is_string($sourceName) || ! is_array($existingSource)) {
+                continue;
+            }
+
+            if (! array_key_exists($sourceName, $mergedSources)) {
+                $mergedSources[$sourceName] = $existingSource;
+
+                continue;
+            }
+
+            $currentSource = $mergedSources[$sourceName];
+
+            if (! is_array($currentSource)) {
+                continue;
+            }
+
+            if (($existingSource['scope'] ?? null) !== ($currentSource['scope'] ?? null)) {
+                continue;
+            }
+
+            $currentComplete = ($currentSource['complete'] ?? true) === true;
+
+            if (! $currentComplete || $failedAttempt) {
+                $currentSource['findings'] = $this->mergeFindingLists(
+                    $existingSource['findings'] ?? [],
+                    $currentSource['findings'] ?? [],
+                );
+            } else {
+                $currentSource['findings'] = $this->extractFindings($currentSource['findings'] ?? []);
+            }
+
+            if (($existingSource['complete'] ?? true) !== true
+                || ($currentSource['complete'] ?? true) !== true) {
+                $currentSource['complete'] = false;
+            }
+
+            $mergedSources[$sourceName] = $currentSource;
+        }
+
+        $merged = $current;
+        $merged['sources'] = $mergedSources;
+
+        if (($existing['complete'] ?? true) !== true || ($current['complete'] ?? true) !== true) {
+            $merged['complete'] = false;
+        }
+
+        return $merged;
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function mergeFindingLists(mixed $existing, mixed $current): array
+    {
+        $merged = [];
+        $seen = [];
+
+        foreach ([$existing, $current] as $findings) {
+            if (! is_array($findings)) {
+                continue;
+            }
+
+            foreach ($this->extractFindings($findings) as $finding) {
+                $identity = Finding::identityFromArray($finding);
+
+                if (isset($seen[$identity])) {
+                    continue;
+                }
+
+                $seen[$identity] = true;
+                $merged[] = $finding;
+            }
+        }
+
+        return $merged;
+    }
+
+    /**
      * @param  array<mixed>  $existing
      * @param  list<array<string, mixed>>  $findings
      * @return list<array<string, mixed>>
@@ -649,21 +829,12 @@ final class UpgradeReportGenerator
     private function removeResolvedFindings(array $findings, array $resolvedFindings, array $steps): array
     {
         $resolved = [];
-        $active = [];
 
         foreach ($resolvedFindings as $finding) {
             $resolved[Finding::identityFromArray($finding)] = true;
         }
 
-        foreach ($steps as $step) {
-            if (! is_array($step)) {
-                continue;
-            }
-
-            foreach ($this->extractFindings($step['data'] ?? []) as $finding) {
-                $active[Finding::identityFromArray($finding)] = true;
-            }
-        }
+        $active = $this->activeFindingIdentities($steps);
 
         $remaining = [];
 
@@ -683,6 +854,75 @@ final class UpgradeReportGenerator
         }
 
         return $remaining;
+    }
+
+    /**
+     * Return findings currently emitted by each producer. Completed advisory
+     * snapshots supersede their own scope only; historical cumulative scans
+     * are ignored once a later major has supplied a complete scan. Failed or
+     * incomplete advisory entries have no authoritative snapshot and retain
+     * their findings as active evidence.
+     *
+     * @param  array<mixed>  $steps
+     * @return array<string, true>
+     */
+    private function activeFindingIdentities(array $steps): array
+    {
+        $active = [];
+        $snapshots = [];
+        $latestCumulativeMajor = [];
+
+        foreach ($steps as $step) {
+            if (! is_array($step)) {
+                continue;
+            }
+
+            $entry = $this->stringKeyArray($step);
+            $snapshot = $this->advisoryReconciliationSnapshot($entry);
+
+            if ($snapshot === null) {
+                foreach ($this->extractFindings($entry['data'] ?? []) as $finding) {
+                    $active[Finding::identityFromArray($finding)] = true;
+                }
+
+                continue;
+            }
+
+            $snapshots[] = $snapshot;
+            $authoritativeSnapshot = $this->advisorySnapshot($entry);
+
+            // Only a complete scan may advance the cumulative source's
+            // latest-major boundary. Incomplete and hard-failed entries still
+            // contribute their findings as active evidence below, but cannot
+            // suppress a finding reintroduced by an earlier complete scan.
+            foreach ($authoritativeSnapshot['sources'] ?? [] as $sourceName => $source) {
+                if ($source['scope'] !== 'cumulative') {
+                    continue;
+                }
+
+                $latestCumulativeMajor[$sourceName] = max(
+                    $latestCumulativeMajor[$sourceName] ?? 0,
+                    $snapshot['toMajor'],
+                );
+            }
+        }
+
+        foreach ($snapshots as $item) {
+            $snapshot = $item;
+
+            foreach ($snapshot['sources'] as $sourceName => $source) {
+                if ($source['scope'] === 'cumulative'
+                    && $snapshot['toMajor'] < ($latestCumulativeMajor[$sourceName] ?? 0)) {
+                    continue;
+                }
+
+                foreach ($source['findings'] as $finding) {
+                    $active[Finding::identityFromArray($finding)] = true;
+                }
+            }
+        }
+
+        return $active;
     }
 
     /** @param array<string, mixed> $report
@@ -709,6 +949,282 @@ final class UpgradeReportGenerator
         );
 
         return $report;
+    }
+
+    /**
+     * Replace the current findings owned by a completed advisory snapshot.
+     * PHPStan and project-advisor findings are scoped to one transition; the
+     * contract scanner is cumulative because each target scan includes the
+     * earlier contract additions as well.
+     *
+     * @param  array<string, mixed>  $report
+     * @param  array<mixed>  $previousEntries
+     * @param  array<string, mixed>  $currentEntry
+     * @return array<string, mixed>
+     */
+    private function reconcileAdvisorySnapshot(array $report, array $previousEntries, array $currentEntry): array
+    {
+        $current = $this->advisorySnapshot($currentEntry);
+
+        if ($current === null) {
+            return $report;
+        }
+
+        $currentIds = [];
+
+        foreach ($current['sources'] as $source) {
+            foreach ($source['findings'] as $finding) {
+                $currentIds[Finding::identityFromArray($finding)] = true;
+            }
+        }
+
+        $owned = [];
+        $preserved = [];
+
+        foreach ($previousEntries as $previousEntry) {
+            if (! is_array($previousEntry)) {
+                continue;
+            }
+
+            $previousEntry = $this->stringKeyArray($previousEntry);
+            $previous = $this->advisoryReconciliationSnapshot($previousEntry);
+
+            if ($previous === null) {
+                continue;
+            }
+
+            foreach ($previous['sources'] as $sourceName => $source) {
+                if (! array_key_exists($sourceName, $current['sources'])
+                    || $current['sources'][$sourceName]['scope'] !== $source['scope']) {
+                    foreach ($source['findings'] as $finding) {
+                        $preserved[Finding::identityFromArray($finding)] = true;
+                    }
+
+                    continue;
+                }
+
+                $superseded = $source['scope'] === 'cumulative'
+                    ? $previous['toMajor'] <= $current['toMajor']
+                    : ($previousEntry['transition'] ?? null) === ($currentEntry['transition'] ?? null);
+
+                foreach ($source['findings'] as $finding) {
+                    $identity = Finding::identityFromArray($finding);
+
+                    if ($superseded) {
+                        $owned[$identity] = $finding;
+                    } else {
+                        $preserved[$identity] = true;
+                    }
+                }
+            }
+        }
+
+        foreach (array_keys($currentIds) as $identity) {
+            unset($owned[$identity]);
+        }
+
+        foreach (array_keys($preserved) as $identity) {
+            unset($owned[$identity]);
+        }
+
+        if ($owned === []) {
+            return $report;
+        }
+
+        $report['resolvedFindings'] = $this->mergeResolvedFindings(
+            $this->arrayValue($report, 'resolvedFindings'),
+            array_values($owned),
+            $this->stringValue($currentEntry['transition'] ?? null),
+            self::ADVISORY_STEP,
+        );
+
+        return $report;
+    }
+
+    /**
+     * Return every finding source carried by an advisory entry, including
+     * incomplete snapshots and failed-attempt evidence. This is intentionally
+     * separate from advisorySnapshot(): only the latter can authorize a
+     * retry to retire findings, while this method preserves ownership/current
+     * evidence until a complete retry proves it is gone.
+     *
+     * @param  array<string, mixed>  $entry
+     * @return array{toMajor: int, sources: array<string, array{scope: string, findings: list<array<string, mixed>>}>}|null
+     */
+    private function advisoryReconciliationSnapshot(array $entry): ?array
+    {
+        if ($this->stringValue($entry['name'] ?? ($entry['step'] ?? null)) !== self::ADVISORY_STEP) {
+            return null;
+        }
+
+        $data = $entry['data'] ?? null;
+        $data = is_array($data) ? $data : [];
+        $rawSnapshot = $data[self::FINDING_SNAPSHOT] ?? null;
+        $rawSources = is_array($rawSnapshot) ? ($rawSnapshot['sources'] ?? null) : null;
+        $sources = [];
+        $sourceCompleteness = [];
+        $covered = [];
+
+        if (is_array($rawSources)) {
+            foreach ($rawSources as $sourceName => $sourceData) {
+                if (! is_string($sourceName) || ! is_array($sourceData)) {
+                    continue;
+                }
+
+                $scope = $sourceData['scope'] ?? 'transition';
+
+                if (! is_string($scope) || ! in_array($scope, ['transition', 'cumulative'], true)) {
+                    continue;
+                }
+
+                $findings = $this->extractFindings($sourceData['findings'] ?? []);
+                $sources[$sourceName] = ['scope' => $scope, 'findings' => $findings];
+                $sourceCompleteness[$sourceName] = ($sourceData['complete'] ?? true) === true;
+
+                foreach ($findings as $finding) {
+                    $covered[Finding::identityFromArray($finding)] = true;
+                }
+            }
+        }
+
+        // Failed results and old partial snapshots may carry evidence in the
+        // aggregate data list that is not present in their source metadata.
+        // Attribute only those uncovered findings; complete source lists stay
+        // authoritative for their own scope.
+        foreach ($this->extractFindings($data['findings'] ?? []) as $finding) {
+            $identity = Finding::identityFromArray($finding);
+
+            if (isset($covered[$identity])) {
+                continue;
+            }
+
+            $sourceName = ($finding['ruleId'] ?? null) === 'laravelUpgrade.contractTodo'
+                ? 'contractTodo'
+                : 'phpstan';
+            $scope = $sourceName === 'contractTodo' ? 'cumulative' : 'transition';
+
+            // A successful complete snapshot's aggregate `findings` list can
+            // contain stale values retained by an older report entry. Only
+            // carry aggregate values into an active source when that source is
+            // incomplete/missing, or when the entry itself is a failed attempt.
+            if (($sourceCompleteness[$sourceName] ?? false) === true
+                && ($entry['status'] ?? null) === 'ok') {
+                continue;
+            }
+
+            $sources[$sourceName] ??= ['scope' => $scope, 'findings' => []];
+            $sources[$sourceName]['findings'][] = $finding;
+            $covered[$identity] = true;
+        }
+
+        if ($sources === []) {
+            return null;
+        }
+
+        return [
+            'toMajor' => $this->entryMajor($entry),
+            'sources' => $sources,
+        ];
+    }
+
+    /**
+     * Read an advisory step's authoritative finding snapshot. Legacy advisory
+     * entries without snapshot metadata are classified conservatively so a
+     * B4a report can still be reconciled on its next completed scan.
+     *
+     * @param  array<string, mixed>  $entry
+     * @return array{toMajor: int, sources: array<string, array{scope: string, findings: list<array<string, mixed>>}>}|null
+     */
+    private function advisorySnapshot(array $entry): ?array
+    {
+        if ($this->stringValue($entry['name'] ?? ($entry['step'] ?? null)) !== self::ADVISORY_STEP
+            || (($entry['status'] ?? null) !== 'ok' && ! $this->isStrictReviewEntry($entry))) {
+            return null;
+        }
+
+        $data = $entry['data'] ?? null;
+
+        if (! is_array($data)) {
+            return null;
+        }
+
+        $snapshot = $data[self::FINDING_SNAPSHOT] ?? null;
+
+        if (is_array($snapshot)) {
+            if (($snapshot['complete'] ?? null) !== true || ! is_array($snapshot['sources'] ?? null)) {
+                return null;
+            }
+
+            $sources = [];
+
+            foreach ($snapshot['sources'] as $sourceName => $sourceData) {
+                if (! is_string($sourceName) || ! is_array($sourceData)) {
+                    continue;
+                }
+
+                $scope = $sourceData['scope'] ?? 'transition';
+
+                if (! is_string($scope) || ! in_array($scope, ['transition', 'cumulative'], true)) {
+                    continue;
+                }
+
+                if (($sourceData['complete'] ?? true) !== true) {
+                    continue;
+                }
+
+                $sources[$sourceName] = [
+                    'scope' => $scope,
+                    'findings' => $this->extractFindings($sourceData['findings'] ?? []),
+                ];
+            }
+
+            if ($sources !== []) {
+                return [
+                    'toMajor' => $this->entryMajor($entry),
+                    'sources' => $sources,
+                ];
+            }
+
+            return null;
+        }
+
+        if (! array_key_exists('findings', $data)) {
+            return null;
+        }
+
+        $sources = [
+            'phpstan' => ['scope' => 'transition', 'findings' => []],
+            'projectAdvisor' => ['scope' => 'transition', 'findings' => []],
+            'contractTodo' => ['scope' => 'cumulative', 'findings' => []],
+        ];
+
+        foreach ($this->extractFindings($data['findings']) as $finding) {
+            $sourceName = ($finding['ruleId'] ?? null) === 'laravelUpgrade.contractTodo'
+                ? 'contractTodo'
+                : 'phpstan';
+            $sources[$sourceName]['findings'][] = $finding;
+        }
+
+        return [
+            'toMajor' => $this->entryMajor($entry),
+            'sources' => $sources,
+        ];
+    }
+
+    /** @param array<string, mixed> $entry */
+    private function entryMajor(array $entry): int
+    {
+        foreach (['toMajor', 'major'] as $key) {
+            if (is_int($entry[$key] ?? null)) {
+                return $entry[$key];
+            }
+        }
+
+        $transition = $entry['transition'] ?? null;
+
+        return is_string($transition) && preg_match('/^\d+->(\d+)$/', $transition, $match) === 1
+            ? (int) $match[1]
+            : 0;
     }
 
     /** @param array<string, mixed> $entry */

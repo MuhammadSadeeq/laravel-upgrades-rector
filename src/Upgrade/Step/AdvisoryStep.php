@@ -184,6 +184,40 @@ final class AdvisoryStep implements StepInterface
                 );
             }
 
+            // An explicitly narrowed PHPStan path list is a partial analysis:
+            // preserve prior transition findings outside those paths. The
+            // contract scanner still covers the whole project independently.
+            $transitionComplete = $context->option('phpstanPaths') === null;
+            $data['findingSnapshot'] = [
+                'complete' => true,
+                'sources' => [
+                    'phpstan' => [
+                        'scope' => 'transition',
+                        'complete' => $transitionComplete,
+                        'findings' => array_map(
+                            static fn (Finding $finding): array => $finding->toArray(),
+                            $phpstanCollector->all(),
+                        ),
+                    ],
+                    'projectAdvisor' => [
+                        'scope' => 'transition',
+                        'complete' => $transitionComplete,
+                        'findings' => array_map(
+                            static fn (Finding $finding): array => $finding->toArray(),
+                            $advisorCollector->all(),
+                        ),
+                    ],
+                    'contractTodo' => [
+                        'scope' => 'cumulative',
+                        'complete' => true,
+                        'findings' => array_map(
+                            static fn (Finding $finding): array => $finding->toArray(),
+                            $contractCollector->all(),
+                        ),
+                    ],
+                ],
+            ];
+
             if ($context->isPlanMode()) {
                 $data['annotation'] = ['status' => 'skipped', 'reason' => 'plan-mode'];
             } else {

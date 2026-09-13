@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace MuhammadSadeeq\LaravelUpgradesRector\Tests\Upgrade\Step;
 
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Advisory\ProjectAdvisor;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\StepExecutionResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradePlan;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRequest;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRunner;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Report\UpgradeReportGenerator;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\AdvisoryStep;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\StepResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\UpgradeContext;
@@ -161,6 +163,15 @@ PHP;
         self::assertSame('app/QueueStub.php', $contractFinding['file'] ?? null);
         self::assertSame('high', $contractFinding['severity'] ?? null);
         self::assertTrue($contractFinding['requiresAction'] ?? false);
+        $snapshot = $first->data['findingSnapshot'] ?? null;
+        self::assertIsArray($snapshot);
+        self::assertTrue($snapshot['complete'] ?? false);
+        $sources = $snapshot['sources'] ?? null;
+        self::assertIsArray($sources);
+        $contractSource = $sources['contractTodo'] ?? null;
+        self::assertIsArray($contractSource);
+        self::assertSame('cumulative', $contractSource['scope'] ?? null);
+        self::assertTrue($contractSource['complete'] ?? false);
         $message = $contractFinding['message'] ?? null;
         self::assertIsString($message);
         self::assertStringContainsString('QueueStub::pendingSize()', $message);
@@ -170,6 +181,54 @@ PHP;
 
         self::assertTrue($second->isSuccessful(), $second->message);
         self::assertSame(0, $this->findingCount($second->data['findings'] ?? null, 'laravelUpgrade.contractTodo'));
+    }
+
+    public function test_completed_apply_scans_reconcile_contract_findings_in_the_canonical_report(): void
+    {
+        $path = $this->projectDirectory.'/app/QueueStub.php';
+        $source = <<<'PHP'
+<?php
+
+final class QueueStub implements \Illuminate\Contracts\Queue\Queue
+{
+    public function pendingSize($queue = null): int
+    {
+        // TODO: Laravel 13 — implement pendingSize() to satisfy the updated contract.
+        return 0;
+    }
+}
+PHP;
+        file_put_contents($path, $source);
+
+        $runner = new AdvisoryFakeProcessRunner([
+            new ProcessResult([], 0, $this->phpstanJson()),
+            new ProcessResult([], 0, $this->phpstanJson()),
+        ]);
+        $step = $this->step($runner);
+        $generator = new UpgradeReportGenerator;
+        $context = $this->context(planMode: false, fromMajor: 12, toMajor: 13);
+
+        $first = $step->execute($context);
+        self::assertTrue($first->isSuccessful(), $first->message);
+        $generator->recordStep($context, new StepExecutionResult('12->13', 12, 13, 'advisories', $first));
+        self::assertSame(1, $this->findingCount($this->reportFindings(), 'laravelUpgrade.contractTodo'));
+
+        file_put_contents($path, str_replace(
+            "        // TODO: Laravel 13 — implement pendingSize() to satisfy the updated contract.\n",
+            '',
+            $source,
+        ));
+        $second = $step->execute($context);
+        self::assertTrue($second->isSuccessful(), $second->message);
+        $generator->recordStep($context, new StepExecutionResult('12->13', 12, 13, 'advisories', $second));
+
+        self::assertSame(0, $this->findingCount($this->reportFindings(), 'laravelUpgrade.contractTodo'));
+        $generator->generate($context);
+        $generator->regenerate($this->projectDirectory);
+        self::assertStringNotContainsString(
+            'Generated Laravel 13 contract TODO remains.',
+            (string) file_get_contents($this->projectDirectory.'/UPGRADE-REPORT.md'),
+        );
     }
 
     public function test_carbon_format_localized_findings_are_deduplicated_and_annotation_is_idempotent(): void
@@ -211,6 +270,7 @@ PHP;
 
         self::assertTrue($invalid->isFailed());
         self::assertSame('phpstan-json', $invalid->data['check'] ?? null);
+        self::assertArrayNotHasKey('findingSnapshot', $invalid->data);
 
         $internal = $this->step(new AdvisoryFakeProcessRunner([
             new ProcessResult([], 1, $this->phpstanJson([], ['PHPStan crashed'])),
@@ -218,6 +278,7 @@ PHP;
 
         self::assertTrue($internal->isFailed());
         self::assertSame('phpstan-internal-error', $internal->data['check'] ?? null);
+        self::assertArrayNotHasKey('findingSnapshot', $internal->data);
     }
 
     public function test_plan_is_byte_neutral_and_never_annotates(): void
@@ -586,6 +647,16 @@ PHP);
             $findings,
             static fn (mixed $finding): bool => is_array($finding) && ($finding['ruleId'] ?? null) === $ruleId,
         ));
+    }
+
+    private function reportFindings(): mixed
+    {
+        $contents = file_get_contents($this->projectDirectory.'/.laravel-upgrade/report.json');
+        self::assertIsString($contents);
+        $report = json_decode($contents, true, flags: JSON_THROW_ON_ERROR);
+        self::assertIsArray($report);
+
+        return $report['findings'] ?? null;
     }
 
     private function annotationCount(StepResult $result): int
