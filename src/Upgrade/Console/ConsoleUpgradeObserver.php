@@ -21,6 +21,17 @@ final class ConsoleUpgradeObserver implements UpgradeObserver
 
     public function stepCompleted(string $transition, string $step, UpgradeContext $context, StepResult $result): void
     {
+        $sync = $result->data['sync'] ?? null;
+
+        if ($step === 'skeleton'
+            && is_array($sync)
+            && ($sync['status'] ?? null) === 'deferred'
+            && ($sync['reason'] ?? null) === 'plan-mode-later-transition') {
+            $this->output->writeln('  <comment>deferred: plan-mode-later-transition</comment>');
+
+            return;
+        }
+
         $label = $result->isSkipped() ? 'skipped' : 'done';
         $this->output->writeln(sprintf('  <comment>%s</comment>', $label));
     }

@@ -1,13 +1,29 @@
 name: E2E Upgrades
 
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
   schedule:
     - cron: '0 3 * * 1' # weekly, Monday 03:00 UTC
 
+concurrency:
+  group: e2e-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   e2e:
     runs-on: ubuntu-latest
+    env:
+      # Legacy Laravel 10/11 fixtures are intentionally exercised against
+      # current Composer without advisory blocking or audit network calls.
+      COMPOSER_NO_BLOCKING: '1'
+      COMPOSER_NO_AUDIT: '1'
 
     strategy:
       fail-fast: false
@@ -31,16 +47,44 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.3'
+          php-version: '8.4'
           extensions: dom, curl, libxml, mbstring, zip, sqlite3
           coverage: none
 
       - name: Install package dependencies
-        run: composer update --prefer-dist --no-interaction --no-progress
+        run: composer install --prefer-dist --no-interaction --no-progress
 
       - name: Run end-to-end upgrade (${{ matrix.from }} -> ${{ matrix.to }})
         run: php bin/e2e ${{ matrix.from }} ${{ matrix.to }} ${{ matrix.structure }}
+
+  chain:
+    runs-on: ubuntu-latest
+    name: E2E Laravel 10 -> 13 chain
+    env:
+      COMPOSER_NO_BLOCKING: '1'
+      COMPOSER_NO_AUDIT: '1'
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: dom, curl, libxml, mbstring, zip, sqlite3
+          coverage: none
+
+      - name: Install package dependencies
+        run: composer install --prefer-dist --no-interaction --no-progress
+
+      - name: Run same-application 10 -> 13 chain
+        run: php bin/e2e-chain
