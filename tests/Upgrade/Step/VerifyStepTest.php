@@ -60,6 +60,114 @@ final class VerifyStepTest extends TestCase
         self::assertSame('config:clear', $this->commandAt($checks, 6)[2] ?? null);
     }
 
+    public function test_plan_defers_missing_php_without_reading_or_linting_a_virtual_file(): void
+    {
+        file_put_contents($this->projectDirectory.'/app/Existing.php', "<?php\n");
+        $runner = new VerifyStepFakeProcessRunner;
+
+        $result = $this->step($runner)->execute($this->context([
+            'changedFiles' => [
+                $this->projectDirectory.'/app/Existing.php',
+                $this->projectDirectory.'/app/Planned.php',
+            ],
+        ], true, 13));
+
+        self::assertTrue($result->isSuccessful(), $result->message);
+        self::assertSame([], $runner->requests);
+        self::assertFileDoesNotExist($this->projectDirectory.'/app/Planned.php');
+        $project = realpath($this->projectDirectory);
+        self::assertIsString($project);
+        self::assertSame([
+            $project.'/app/Planned.php',
+        ], $result->data['deferredFiles'] ?? null);
+        self::assertSame([$project.'/app/Existing.php'], $result->data['changedFiles'] ?? null);
+
+        $checks = $result->data['checks'] ?? null;
+        self::assertIsArray($checks);
+        self::assertSame('deferred', $this->checkById($checks, 'lint:app/Planned.php')['status'] ?? null);
+        self::assertSame(
+            'planned-file-not-created',
+            $this->checkById($checks, 'lint:app/Planned.php')['reason'] ?? null,
+        );
+        self::assertSame([], $result->data['changedClasses'] ?? null);
+    }
+
+    public function test_apply_rejects_a_missing_changed_php_file(): void
+    {
+        $runner = new VerifyStepFakeProcessRunner;
+
+        $result = $this->step($runner)->execute($this->context([
+            'changedFiles' => ['app/Planned.php'],
+        ], false, 13));
+
+        self::assertTrue($result->isFailed());
+        self::assertSame([], $runner->requests);
+        self::assertSame([], $result->data['deferredFiles'] ?? null);
+        self::assertStringContainsString('Planned.php', json_encode($result->data['findings'] ?? [], JSON_THROW_ON_ERROR));
+    }
+
+    public function test_plan_rejects_missing_paths_with_traversal_or_symlink_escape(): void
+    {
+        self::assertTrue(symlink(sys_get_temp_dir(), $this->projectDirectory.'/app/escape'));
+        self::assertTrue(symlink(
+            $this->projectDirectory.'-missing-target',
+            $this->projectDirectory.'/app/dangling',
+        ));
+
+        foreach ([
+            '../outside.php',
+            'app/../outside.php',
+            'app/./new.php',
+            'app//new.php',
+            $this->projectDirectory.'-evil/new.php',
+            'app/escape/new.php',
+            'app/dangling/new.php',
+        ] as $path) {
+            $result = $this->step(new VerifyStepFakeProcessRunner)->execute($this->context([
+                'changedFiles' => [$path],
+            ], true, 13));
+
+            self::assertTrue($result->isFailed(), 'Unexpectedly accepted '.$path);
+            self::assertSame('changed-file-containment', $result->data['check'] ?? null);
+        }
+    }
+
+    public function test_plan_defers_a_missing_file_below_an_in_project_symlink(): void
+    {
+        self::assertTrue(symlink($this->projectDirectory.'/app', $this->projectDirectory.'/app/safe-link'));
+
+        $result = $this->step(new VerifyStepFakeProcessRunner)->execute($this->context([
+            'changedFiles' => ['app/safe-link/Planned.php'],
+        ], true, 13));
+
+        self::assertTrue($result->isSuccessful(), $result->message);
+        $project = realpath($this->projectDirectory);
+        self::assertIsString($project);
+        self::assertSame([
+            $project.'/app/safe-link/Planned.php',
+        ], $result->data['deferredFiles'] ?? null);
+    }
+
+    public function test_plan_keeps_existing_in_project_symlink_resolution(): void
+    {
+        file_put_contents($this->projectDirectory.'/app/Existing.php', "<?php\nclass Existing {}\n");
+        self::assertTrue(symlink(
+            $this->projectDirectory.'/app/Existing.php',
+            $this->projectDirectory.'/app/Linked.php',
+        ));
+
+        $result = $this->step(new VerifyStepFakeProcessRunner)->execute($this->context([
+            'changedFiles' => ['app/Linked.php'],
+        ], true, 13));
+
+        self::assertTrue($result->isSuccessful(), $result->message);
+        $project = realpath($this->projectDirectory);
+        self::assertIsString($project);
+        self::assertSame([$project.'/app/Existing.php'], $result->data['changedFiles'] ?? null);
+        self::assertSame(['Existing'], $result->data['changedClasses'] ?? null);
+        self::assertSame([], $result->data['deferredFiles'] ?? null);
+    }
+
     public function test_apply_runs_all_successful_checks_in_order(): void
     {
         file_put_contents($this->projectDirectory.'/app/Thing.php', "<?php\nclass Thing {}\n");
@@ -443,7 +551,13 @@ final class VerifyStepTest extends TestCase
                 continue;
             }
 
-            $fileInfo->isDir() ? rmdir($fileInfo->getPathname()) : unlink($fileInfo->getPathname());
+            if ($fileInfo->isLink()) {
+                unlink($fileInfo->getPathname());
+            } elseif ($fileInfo->isDir()) {
+                rmdir($fileInfo->getPathname());
+            } else {
+                unlink($fileInfo->getPathname());
+            }
         }
 
         rmdir($directory);

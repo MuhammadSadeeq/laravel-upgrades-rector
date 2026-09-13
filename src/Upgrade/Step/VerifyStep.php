@@ -55,7 +55,15 @@ final class VerifyStep implements StepInterface
                 );
             }
 
-            return $this->finish($context, $collector, $checks, $changed['files'], [], 'changed-file-containment');
+            return $this->finish(
+                $context,
+                $collector,
+                $checks,
+                $changed['files'],
+                [],
+                'changed-file-containment',
+                $changed['deferred'],
+            );
         }
 
         $composer = $this->composerBinary($context);
@@ -67,6 +75,16 @@ final class VerifyStep implements StepInterface
             [$composer, 'validate', '--strict'],
             'composer.json',
         );
+
+        foreach ($changed['deferred'] as $file) {
+            $relative = $this->relativePath($file, $project) ?? basename($file);
+            $checks[] = [
+                'id' => 'lint:'.$relative,
+                'status' => 'deferred',
+                'reason' => 'planned-file-not-created',
+                'file' => $relative,
+            ];
+        }
 
         foreach ($changed['files'] as $file) {
             if (strtolower(pathinfo($file, PATHINFO_EXTENSION)) !== 'php') {
@@ -174,13 +192,22 @@ final class VerifyStep implements StepInterface
 
         $this->verifyPhpStan($context, $collector, $checks, $project);
 
-        return $this->finish($context, $collector, $checks, $changed['files'], $classes, 'verification');
+        return $this->finish(
+            $context,
+            $collector,
+            $checks,
+            $changed['files'],
+            $classes,
+            'verification',
+            $changed['deferred'],
+        );
     }
 
     /**
      * @param  list<array<string, mixed>>  &$checks
      * @param  list<string>  $changedFiles
      * @param  list<string>  $classes
+     * @param  list<string>  $deferredFiles
      */
     private function finish(
         UpgradeContext $context,
@@ -189,6 +216,7 @@ final class VerifyStep implements StepInterface
         array $changedFiles,
         array $classes,
         string $check,
+        array $deferredFiles = [],
     ): StepResult {
         $findings = array_map(
             static fn (Finding $finding): array => $finding->toArray(),
@@ -199,6 +227,7 @@ final class VerifyStep implements StepInterface
             'checks' => $checks,
             'changedFiles' => $changedFiles,
             'changedClasses' => $classes,
+            'deferredFiles' => $deferredFiles,
             'findings' => $findings,
         ];
 
@@ -476,7 +505,7 @@ final class VerifyStep implements StepInterface
     }
 
     /**
-     * @return array{files: list<string>, invalid: list<string>}
+     * @return array{files: list<string>, deferred: list<string>, invalid: list<string>}
      */
     private function changedFiles(UpgradeContext $context, string $project): array
     {
@@ -493,10 +522,11 @@ final class VerifyStep implements StepInterface
         }
 
         $files = [];
+        $deferred = [];
         $invalid = [];
 
         foreach (array_values(array_unique($values)) as $value) {
-            $resolved = $this->projectFile($project, $value);
+            $resolved = $this->resolveChangedFile($project, $value, $context->isPlanMode());
 
             if ($resolved === null) {
                 $invalid[] = $value;
@@ -504,13 +534,18 @@ final class VerifyStep implements StepInterface
                 continue;
             }
 
-            $files[] = $resolved;
+            if ($resolved['deferred']) {
+                $deferred[] = $resolved['path'];
+            } else {
+                $files[] = $resolved['path'];
+            }
         }
 
         sort($files);
+        sort($deferred);
         sort($invalid);
 
-        return ['files' => $files, 'invalid' => $invalid];
+        return ['files' => $files, 'deferred' => $deferred, 'invalid' => $invalid];
     }
 
     /**
@@ -1004,6 +1039,111 @@ final class VerifyStep implements StepInterface
         }
 
         return false;
+    }
+
+    /**
+     * Resolve a changed file while preserving the distinction between an
+     * existing file and a safe file that is only present in a plan preview.
+     *
+     * @return array{path: string, deferred: bool}|null
+     */
+    private function resolveChangedFile(string $project, string $path, bool $allowDeferred): ?array
+    {
+        $project = rtrim(str_replace('\\', '/', $project), '/');
+        $normalized = str_replace('\\', '/', $path);
+
+        if ($normalized === '' || str_contains($normalized, "\0")) {
+            return null;
+        }
+
+        $segments = explode('/', $normalized);
+        $absolute = str_starts_with($normalized, '/') || preg_match('/^[A-Za-z]:\//', $normalized) === 1;
+        $firstSegment = $absolute && str_starts_with($normalized, '/') ? 1 : 0;
+
+        foreach ($segments as $index => $segment) {
+            if ($segment === '..' || $segment === '.'
+                || ($segment === '' && $index >= $firstSegment)) {
+                return null;
+            }
+        }
+
+        // Preserve the existing resolver's behavior for files that already
+        // exist, including safe absolute aliases and in-project symlinks.
+        $existing = $this->projectFile($project, $path);
+
+        if ($existing !== null) {
+            return ['path' => $existing, 'deferred' => false];
+        }
+
+        $candidate = $absolute
+            ? $normalized
+            : $project.'/'.ltrim($normalized, '/');
+        $candidate = rtrim($candidate, '/');
+
+        // Relative changed paths must be lexically rooted in the project.
+        // Absolute aliases are checked through their nearest existing
+        // ancestor below so harmless system aliases such as /var -> /private
+        // continue to resolve exactly as projectFile() did for real files.
+        if (! $absolute && $candidate !== $project && ! str_starts_with($candidate, $project.'/')) {
+            return null;
+        }
+
+        if ($absolute && str_starts_with($candidate, $project)
+            && $candidate !== $project && ! str_starts_with($candidate, $project.'/')) {
+            return null;
+        }
+
+        $resolved = realpath($candidate);
+
+        if ($resolved !== false) {
+            if (! $this->withinProject($resolved, $project) || ! is_file($resolved)) {
+                return null;
+            }
+
+            return [
+                'path' => str_replace('\\', '/', $resolved),
+                'deferred' => false,
+            ];
+        }
+
+        if (! $allowDeferred) {
+            return null;
+        }
+
+        // realpath() fails for a planned file that does not exist yet. Walk
+        // back to the nearest existing ancestor and resolve that ancestor so
+        // every existing symlink component is still checked for an escape.
+        $ancestor = $candidate;
+
+        while (@lstat($ancestor) === false) {
+            $parent = str_replace('\\', '/', dirname($ancestor));
+
+            if ($parent === $ancestor) {
+                return null;
+            }
+
+            $ancestor = $parent;
+        }
+
+        $resolvedAncestor = realpath($ancestor);
+
+        if ($resolvedAncestor === false
+            || ! $this->withinProject($resolvedAncestor, $project)
+            || ! is_dir($resolvedAncestor)) {
+            return null;
+        }
+
+        $deferredPath = $candidate;
+
+        if ($candidate !== $project && ! str_starts_with($candidate, $project.'/')) {
+            $suffix = ltrim(substr($candidate, strlen($ancestor)), '/');
+            $deferredPath = rtrim(str_replace('\\', '/', $resolvedAncestor), '/').($suffix === '' ? '' : '/'.$suffix);
+        }
+
+        return [
+            'path' => $deferredPath,
+            'deferred' => true,
+        ];
     }
 
     private function projectFile(string $project, string $path): ?string
