@@ -9,6 +9,7 @@ use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\ConsoleUpgradeObserver;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\UpgradeRuntimeFactory;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\UpgradeRuntimeInterface;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Journal\StateStore;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\StrictUpgradePolicy;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradePlan;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\SupportPolicy;
 use Symfony\Component\Console\Command\Command;
@@ -39,6 +40,8 @@ final class ContinueCommand extends Command
             ->addOption('no-tests', null, InputOption::VALUE_NONE, 'Skip the artisan test verification')
             ->addOption('skip-tests', null, InputOption::VALUE_NONE, 'Compatibility alias for --no-tests')
             ->addOption('no-pint', null, InputOption::VALUE_NONE, 'Do not run Pint after Rector')
+            ->addOption('strict', null, InputOption::VALUE_NONE, 'Keep strict mode enabled for this continuation')
+            ->addOption('acknowledge', null, InputOption::VALUE_REQUIRED | InputOption::VALUE_IS_ARRAY, 'Acknowledge one current review finding token (repeatable or comma-separated)')
             ->addOption('no-interaction', 'n', InputOption::VALUE_NONE, 'Do not ask for confirmation')
             ->addOption('composer', null, InputOption::VALUE_REQUIRED, 'Composer binary or project-contained path')
             ->addOption('no-git', null, InputOption::VALUE_NONE, 'Disable git safety and checkpoint commits')
@@ -75,7 +78,7 @@ final class ContinueCommand extends Command
 
         $target = $state['target'] ?? null;
         $current = $state['currentMajor'] ?? null;
-        $persisted = is_array($state['options'] ?? null) ? $state['options'] : [];
+        $persisted = StateStore::optionsFromState($state['options'] ?? null);
         $fromStep = is_string($persisted['fromStep'] ?? null) && $persisted['fromStep'] !== ''
             ? $persisted['fromStep']
             : null;
@@ -122,6 +125,19 @@ final class ContinueCommand extends Command
         }
 
         $overrides = $this->overrides($input);
+
+        try {
+            (new StrictUpgradePolicy)->validateResume(
+                $plan,
+                $persisted,
+                $overrides,
+            );
+        } catch (InvalidArgumentException $exception) {
+            $style->error('The upgrade journal cannot be resumed: '.$exception->getMessage());
+
+            return Command::FAILURE;
+        }
+
         $style->title(sprintf('Resuming Laravel %d → Laravel %d', $current, $target));
 
         if (! (bool) $input->getOption('no-interaction') && $input->isInteractive()) {
@@ -153,6 +169,8 @@ final class ContinueCommand extends Command
 
         $style->success(sprintf('Upgrade to Laravel %d complete.', $target));
 
+        $style->note('Review UPGRADE-REPORT.md for remaining manual actions; acknowledged findings are not automatically fixed.');
+
         return Command::SUCCESS;
     }
 
@@ -169,6 +187,16 @@ final class ContinueCommand extends Command
     private function overrides(InputInterface $input): array
     {
         $overrides = [];
+
+        if ((bool) $input->getOption('strict')) {
+            $overrides['strict'] = true;
+        }
+
+        $acknowledgements = $input->getOption('acknowledge');
+
+        if (is_array($acknowledgements) && $acknowledgements !== []) {
+            $overrides[StrictUpgradePolicy::ACKNOWLEDGEMENTS_OPTION] = $acknowledgements;
+        }
 
         if ((bool) $input->getOption('no-tests') || (bool) $input->getOption('skip-tests')) {
             $overrides['noTests'] = true;

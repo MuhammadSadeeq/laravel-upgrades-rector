@@ -30,7 +30,9 @@ final class UpgradeRunner
         private readonly ?UpgradeObserver $observer = null,
         private readonly ?GitCheckpointService $gitCheckpoint = null,
         private readonly ?UpgradeReportGenerator $reportGenerator = null,
+        ?StrictUpgradePolicy $strictPolicy = null,
     ) {
+        $this->strictPolicy = $strictPolicy ?? new StrictUpgradePolicy;
         $this->steps = [];
 
         foreach ($steps as $step) {
@@ -41,6 +43,8 @@ final class UpgradeRunner
             $this->steps[] = $step;
         }
     }
+
+    private readonly StrictUpgradePolicy $strictPolicy;
 
     /**
      * The paths recorded by completed steps, as journaled so far.
@@ -73,6 +77,14 @@ final class UpgradeRunner
     public function run(UpgradePlan $plan, array $options = []): UpgradeRunResult
     {
         $stepsByName = $this->validatedSteps();
+        $storedState = $this->stateStore->load();
+        $this->strictPolicy->validateStart(
+            $plan,
+            StateStore::mergeOptions(
+                StateStore::optionsFromState($storedState['options'] ?? null),
+                $options,
+            ),
+        );
         $state = $this->stateStore->start($plan, options: $options);
         $options = StateStore::mergeOptions(
             StateStore::optionsFromState($state['options'] ?? null),
@@ -392,32 +404,94 @@ final class UpgradeRunner
                     }
                 }
 
-                $reportFailure = $this->reportFailure($context, $execution);
+                $strictResult = $this->strictPolicy->review(
+                    $context,
+                    $stepName,
+                    $result,
+                    $this->strictPolicy->acknowledgementTokens($options['reviewAcknowledgements'] ?? []),
+                );
 
-                if ($reportFailure !== null) {
+                if ($strictResult !== null) {
+                    $result = $strictResult;
+
+                    $strictPolicyData = $result->data['strictPolicy'] ?? null;
+
+                    if ($result->isSuccessful()
+                        && is_array($strictPolicyData)
+                        && ($strictPolicyData['status'] ?? null) === 'acknowledged') {
+                        $consumedTokens = [];
+                        $acknowledged = $strictPolicyData['acknowledgedFindings'] ?? [];
+
+                        if (is_array($acknowledged)) {
+                            foreach ($acknowledged as $finding) {
+                                if (is_array($finding) && is_string($finding['token'] ?? null)) {
+                                    $consumedTokens[] = $finding['token'];
+                                }
+                            }
+                        }
+
+                        $options['reviewAcknowledgements'] = array_values(array_diff(
+                            $this->strictPolicy->acknowledgementTokens($options['reviewAcknowledgements'] ?? []),
+                            $consumedTokens,
+                        ));
+                    }
+
                     $execution = new StepExecutionResult(
                         transition: $transition,
                         fromMajor: $targetMajor - 1,
                         toMajor: $targetMajor,
                         step: $stepName,
-                        result: $reportFailure,
+                        result: $result,
+                    );
+                    $results[array_key_last($results)] = $execution;
+                }
+
+                $reportFailure = $this->reportFailure($context, $execution);
+
+                if ($reportFailure !== null) {
+                    $result = $this->withReportFailure($result, $reportFailure);
+                    $execution = new StepExecutionResult(
+                        transition: $transition,
+                        fromMajor: $targetMajor - 1,
+                        toMajor: $targetMajor,
+                        step: $stepName,
+                        result: $result,
                     );
                     $results[array_key_last($results)] = $execution;
                     $this->stateStore->recordFailedStep(
                         $plan,
                         $stepName,
-                        $reportFailure->message,
-                        $reportFailure->changedFiles,
+                        $result->message,
+                        $result->changedFiles,
                     );
-                    $this->notifyStepFailed($transition, $stepName, $context, $reportFailure);
+                    $this->notifyStepFailed($transition, $stepName, $context, $result);
 
                     return UpgradeRunResult::failed(
                         failedStep: $stepName,
                         failedTransition: $transition,
-                        exitCode: $reportFailure->exitCode ?? 1,
+                        exitCode: $result->exitCode ?? 1,
                         stepResults: $results,
                         completedTransitions: $completedTransitions,
-                        failureMessage: $reportFailure->message,
+                        failureMessage: $result->message,
+                    );
+                }
+
+                if ($result->isFailed()) {
+                    $this->stateStore->recordFailedStep(
+                        $plan,
+                        $stepName,
+                        $result->message,
+                        $result->changedFiles,
+                    );
+                    $this->notifyStepFailed($transition, $stepName, $context, $result);
+
+                    return UpgradeRunResult::failed(
+                        failedStep: $stepName,
+                        failedTransition: $transition,
+                        exitCode: $result->exitCode ?? $this->defaultExitCode($stepName),
+                        stepResults: $results,
+                        completedTransitions: $completedTransitions,
+                        failureMessage: $result->message,
                     );
                 }
 

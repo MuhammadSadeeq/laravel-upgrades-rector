@@ -411,6 +411,7 @@ final class PostStep implements StepInterface
                 action: $result->combinedOutput() !== ''
                     ? 'Review the command output: '.$result->combinedOutput()
                     : 'Run the command manually after resolving the post-install failure.',
+                requiresAction: true,
             );
         }
 

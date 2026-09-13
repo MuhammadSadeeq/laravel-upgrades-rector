@@ -49,6 +49,12 @@ regenerates the root `UPGRADE-REPORT.md` from the canonical report. See the
 [full v1 documentation](https://www.sadeeq.dev/docs/laravel-upgrades-rector/v1)
 for the lifecycle, options, rule reference, and manual upgrade work.
 
+For unattended runs, opt into `to <major> --strict`. Strict mode requires the
+full required flow and successful application tests; a review-only finding
+pauses the journal until its current report token is explicitly acknowledged
+with `continue --acknowledge=<token>`. Generated TODOs and failed checks still
+require a fix.
+
 ## Useful alternatives
 
 Preview or run one transition step at a time with `skeleton`, `code`,
@@ -62,6 +68,8 @@ All engine commands accept `--working-dir`, `--composer`, `--no-install`,
 repeatable/comma-separated `--skip-step`, `--constraint-policy=replace|widen`,
 `--slim-config`, `--annotate`, `--allow-dirty`, `--no-git`, and `--reset`.
 `--plan` and `--dry-run` are aliases where shown by `--help`.
+The full flow also accepts `--strict`; strict mode remains immutable when a
+journal is resumed.
 
 By default the tool processes existing `app`, `bootstrap`, `config`,
 `database`, `routes`, and `tests` directories. `structure=keep` preserves the

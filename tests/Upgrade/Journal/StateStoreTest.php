@@ -235,7 +235,9 @@ final class StateStoreTest extends TestCase
         $store = new StateStore($this->workingDirectory);
         $state = $store->start(new UpgradePlan(10, 11), 'run-1', ['skipSteps' => '']);
 
-        self::assertSame([], $state['options']['skipSteps'] ?? null);
+        $options = $state['options'] ?? null;
+        self::assertIsArray($options);
+        self::assertSame([], $options['skipSteps'] ?? null);
     }
 
     public function test_reordered_equivalent_skip_steps_are_compatible(): void

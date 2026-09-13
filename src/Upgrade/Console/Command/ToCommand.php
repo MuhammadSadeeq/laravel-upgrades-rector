@@ -11,6 +11,7 @@ use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\ProjectVersionDetector;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\UpgradeRuntimeFactory;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\UpgradeRuntimeInterface;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Journal\StateStore;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\StrictUpgradePolicy;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradePlan;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\SupportPolicy;
 use Symfony\Component\Console\Command\Command;
@@ -62,6 +63,7 @@ final class ToCommand extends Command
             ->addOption('no-tests', null, InputOption::VALUE_NONE, 'Skip the artisan test verification')
             ->addOption('skip-tests', null, InputOption::VALUE_NONE, 'Compatibility alias for --no-tests')
             ->addOption('no-pint', null, InputOption::VALUE_NONE, 'Do not run Pint after Rector')
+            ->addOption('strict', null, InputOption::VALUE_NONE, 'Require complete automation and explicit review acknowledgements')
             ->addOption('annotate', null, InputOption::VALUE_NONE, 'Write advisory TODO comments into PHP source files')
             ->addOption('constraint-policy', null, InputOption::VALUE_REQUIRED, 'Dependency constraint policy (replace or widen; libraries default to widen)')
             ->addOption('structure', null, InputOption::VALUE_REQUIRED, 'Skeleton structure mode (keep or modern)', 'keep')
@@ -152,6 +154,14 @@ final class ToCommand extends Command
 
         $options = $this->runOptions($input, $workingDirectory, $plan, $skipSteps, $fromStep);
 
+        try {
+            (new StrictUpgradePolicy)->validateStart($plan, $options);
+        } catch (InvalidArgumentException $exception) {
+            $style->error($exception->getMessage());
+
+            return Command::FAILURE;
+        }
+
         if (! $planMode) {
             $stateStore = new StateStore($workingDirectory);
             $statePathExists = is_file($stateStore->path());
@@ -234,6 +244,10 @@ final class ToCommand extends Command
         }
 
         $style->success($planMode ? 'Upgrade plan completed.' : sprintf('Upgrade to Laravel %d complete.', $targetMajor));
+
+        if (! $planMode) {
+            $style->note('Review UPGRADE-REPORT.md for remaining manual actions; acknowledged findings are not automatically fixed.');
+        }
 
         return Command::SUCCESS;
     }
@@ -351,7 +365,7 @@ final class ToCommand extends Command
         $noTests = (bool) $input->getOption('no-tests') || (bool) $input->getOption('skip-tests');
         $noGit = (bool) $input->getOption('no-git');
 
-        return [
+        $options = [
             'workingDirectory' => $workingDirectory,
             'git' => ! $noGit,
             'noGit' => $noGit,
@@ -370,6 +384,12 @@ final class ToCommand extends Command
             'fromStep' => $fromStep,
             'skipSteps' => $skipSteps,
         ];
+
+        if ((bool) $input->getOption('strict')) {
+            $options['strict'] = true;
+        }
+
+        return $options;
     }
 
     private function stringOption(InputInterface $input, string $name, string $default): string

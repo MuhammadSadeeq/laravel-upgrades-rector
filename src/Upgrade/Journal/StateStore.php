@@ -88,6 +88,7 @@ final class StateStore
             }
 
             if ($existingStatus !== self::STATUS_COMPLETED && $existingTarget === $plan->targetMajor) {
+                $this->assertStrictModeCompatible($options, $existing);
                 $this->assertPlanSelectionCompatible($plan, $existing);
 
                 if ($options !== []) {
@@ -150,6 +151,7 @@ final class StateStore
     {
         $this->assertOptionSelectionMatchesPlan($plan, $options);
         $state = $this->requireState($plan);
+        $this->assertStrictModeCompatible($options, $state);
         $this->assertPlanSelectionCompatible($plan, $state);
         $state['options'] = array_replace(
             is_array($state['options'] ?? null) ? $state['options'] : [],
@@ -192,7 +194,7 @@ final class StateStore
             'noInstall', 'noInteraction', 'noPint', 'noTests', 'pint',
             'phpstanBinary', 'phpstanPaths', 'rectorBinary', 'skipSteps',
             'solverDryRun', 'structure', 'slimConfig', 'workingDirectory', 'library',
-            'verifyPhpstan',
+            'verifyPhpstan', 'strict', 'reviewAcknowledgements',
         ];
         $safe = [];
 
@@ -689,6 +691,12 @@ final class StateStore
             return false;
         }
 
+        if (is_array($state['options'])
+            && array_key_exists('strict', $state['options'])
+            && ! is_bool($state['options']['strict'])) {
+            return false;
+        }
+
         foreach ($state['changedFiles'] as $changedFile) {
             if (! is_string($changedFile)) {
                 return false;
@@ -783,6 +791,10 @@ final class StateStore
     {
         $safeOptions = self::sanitizeOptions($options);
 
+        if (array_key_exists('strict', $safeOptions) && ! is_bool($safeOptions['strict'])) {
+            throw new StateConflictException('The strict option must be boolean.');
+        }
+
         if (array_key_exists('fromStep', $safeOptions)) {
             $requestedFromStep = $safeOptions['fromStep'];
 
@@ -814,13 +826,38 @@ final class StateStore
     }
 
     /**
+     * Strict mode is a run-selection decision, not an operational override.
+     * An omitted value inherits the journal; an explicit value must match it.
+     *
+     * @param  array<string, mixed>  $options
+     * @param  array<string, mixed>  $state
+     */
+    private function assertStrictModeCompatible(array $options, array $state): void
+    {
+        $safeOptions = self::sanitizeOptions($options);
+
+        if (! array_key_exists('strict', $safeOptions)) {
+            return;
+        }
+
+        $requested = $safeOptions['strict'];
+        $storedOptions = self::optionsFromState($state['options'] ?? null);
+        $stored = $storedOptions['strict'] ?? false;
+
+        if (! is_bool($requested) || ! is_bool($stored) || $requested !== $stored) {
+            throw new StateConflictException('Strict mode is immutable for an active upgrade journal.');
+        }
+    }
+
+    /**
      * @param  array<string, mixed>  $options
      * @return array<string, mixed>
      */
     private function initialOptions(UpgradePlan $plan, array $options): array
     {
         $safeOptions = self::sanitizeOptions($options);
-        unset($safeOptions['fromStep'], $safeOptions['skipSteps']);
+        $strict = $safeOptions['strict'] ?? false;
+        unset($safeOptions['fromStep'], $safeOptions['skipSteps'], $safeOptions['reviewAcknowledgements']);
 
         if ($plan->fromStep !== null) {
             $safeOptions['fromStep'] = $plan->fromStep;
@@ -829,6 +866,7 @@ final class StateStore
         // Keep an explicit empty list so the journal's plan selection is
         // unambiguous even when the runner was called without run options.
         $safeOptions['skipSteps'] = $plan->skipSteps;
+        $safeOptions['strict'] = $strict;
 
         return $safeOptions;
     }
@@ -840,7 +878,7 @@ final class StateStore
     private function operationalOptions(array $options): array
     {
         $safeOptions = self::sanitizeOptions($options);
-        unset($safeOptions['fromStep'], $safeOptions['skipSteps']);
+        unset($safeOptions['fromStep'], $safeOptions['skipSteps'], $safeOptions['strict'], $safeOptions['reviewAcknowledgements']);
 
         return $safeOptions;
     }

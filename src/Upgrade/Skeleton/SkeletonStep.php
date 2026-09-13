@@ -229,7 +229,8 @@ final class SkeletonStep
                     'resources/skeletons/MANIFEST.json',
                     0,
                     sprintf('Full Laravel %d skeleton synchronization was skipped because a snapshot is partial.', $targetMajor),
-                    'Refresh complete snapshots with bin/build-skeletons before applying file-level skeleton changes.'
+                    'Refresh complete snapshots with bin/build-skeletons before applying file-level skeleton changes.',
+                    requiresAction: true,
                 );
             }
 
@@ -361,6 +362,7 @@ final class SkeletonStep
                         0,
                         sprintf('Laravel %d added migration "%s" to the application skeleton.', $targetMajor, $relative),
                         'Review the migration and publish or adapt it manually; it was not copied because it may collide with an existing table.',
+                        requiresAction: true,
                     );
                 }
 
@@ -407,7 +409,8 @@ final class SkeletonStep
                     $relative,
                     0,
                     sprintf('The Laravel %d skeleton removed "%s", but the project still contains it.', $targetMajor, $relative),
-                    'Delete it only after confirming that your application no longer references or customizes it.'
+                    'Delete it only after confirming that your application no longer references or customizes it.',
+                    requiresAction: true,
                 );
             }
         }
@@ -1037,6 +1040,7 @@ final class SkeletonStep
             sprintf('Laravel %d changed migration "%s" in the application skeleton.', $targetMajor, $relative),
             'Review the migration and publish or adapt it manually; it was not copied because it may '
                 .'create a table an existing migration already creates.',
+            requiresAction: true,
         );
     }
 
@@ -1087,7 +1091,8 @@ final class SkeletonStep
                 $relative
             ),
             'Your existing structure keeps working. To adopt the new one, re-run with --structure=modern, '
-                .'which migrates the kernels, exception handler and providers together.'
+                .'which migrates the kernels, exception handler and providers together.',
+            requiresAction: true,
         );
     }
 
@@ -1144,6 +1149,7 @@ final class SkeletonStep
             0,
             sprintf('The Laravel %d skeleton %s route file "%s".', $targetMajor, $change, $relative),
             'Review the route changes manually; route files are application code and were not modified automatically.',
+            requiresAction: true,
         );
     }
 
