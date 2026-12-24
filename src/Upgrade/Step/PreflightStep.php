@@ -403,7 +403,9 @@ final class PreflightStep implements StepInterface
                 $path = substr($path, 2);
             }
 
-            if ($path === '.laravel-upgrade' || str_starts_with($path, '.laravel-upgrade/')) {
+            // Porcelain paths are relative to the repository root, and the
+            // project may sit below it.
+            if (preg_match('#(^|/)\.laravel-upgrade(/|$)#', $path) === 1) {
                 continue;
             }
 

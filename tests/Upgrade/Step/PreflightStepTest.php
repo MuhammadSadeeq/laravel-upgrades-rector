@@ -38,6 +38,27 @@ final class PreflightStepTest extends TestCase
         }
     }
 
+    public function test_a_plan_artifact_does_not_dirty_a_project_nested_in_its_repository(): void
+    {
+        foreach ([
+            ['init', '--quiet'],
+            ['config', 'user.email', 'upgrade@example.com'],
+            ['config', 'user.name', 'Upgrade'],
+            ['config', 'commit.gpgsign', 'false'],
+            ['add', '.'],
+            ['commit', '--quiet', '-m', 'initial'],
+        ] as $arguments) {
+            (new Process(['git', ...$arguments], $this->repository))->mustRun();
+        }
+
+        mkdir($this->repository.'/apps/web/.laravel-upgrade');
+        file_put_contents($this->repository.'/apps/web/.laravel-upgrade/plan.json', '{}');
+
+        $result = $this->preflight(['git' => true, 'sqliteConfigured' => false]);
+
+        self::assertTrue($result->isSuccessful(), $result->message.' '.json_encode($result->data));
+    }
+
     /** @return iterable<string, array{string, bool}> */
     public static function environments(): iterable
     {
