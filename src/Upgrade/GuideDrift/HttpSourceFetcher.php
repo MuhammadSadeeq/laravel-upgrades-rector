@@ -140,7 +140,6 @@ final class HttpSourceFetcher implements SourceFetcher
         $error = curl_error($handle);
         $errno = curl_errno($handle);
         $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
-        curl_close($handle);
 
         if ($tooLarge) {
             throw new RuntimeException(sprintf('Source "%s" exceeds the %d-byte limit.', $url, $maxBytes));
