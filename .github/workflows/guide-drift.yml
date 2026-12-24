@@ -1,8 +1,6 @@
 name: Guide drift
 
 on:
-  schedule:
-    - cron: '17 6 * * 1'
   workflow_dispatch:
 
 concurrency:
@@ -19,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -66,16 +64,17 @@ jobs:
 
       - name: Upload drift reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: guide-drift-report
           path: .guide-drift/
+          include-hidden-files: true
           if-no-files-found: error
           retention-days: 30
 
       - name: Open or update the single drift issue
         if: steps.drift.outputs.status == '1'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         env:
           REPORT_PATH: .guide-drift/guide-drift.json
           MARKDOWN_PATH: .guide-drift/guide-drift.md
@@ -113,7 +112,7 @@ jobs:
 
       - name: Close the drift issue when clean
         if: steps.drift.outputs.status == '0'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v9
         with:
           script: |
             const title = '[Maintenance] Laravel guide drift';

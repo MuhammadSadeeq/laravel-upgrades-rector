@@ -3,11 +3,25 @@ name: E2E Upgrades
 on:
   push:
     branches: [main]
+    paths:
+      - 'src/**'
+      - 'config/**'
+      - 'resources/**'
+      - 'bin/**'
+      - 'tests/E2E/**'
+      - 'composer.json'
+      - '.github/workflows/e2e.yml'
   pull_request:
     branches: [main]
+    paths:
+      - 'src/**'
+      - 'config/**'
+      - 'resources/**'
+      - 'bin/**'
+      - 'tests/E2E/**'
+      - 'composer.json'
+      - '.github/workflows/e2e.yml'
   workflow_dispatch:
-  schedule:
-    - cron: '0 3 * * 1' # weekly, Monday 03:00 UTC
 
 concurrency:
   group: e2e-${{ github.workflow }}-${{ github.ref }}
@@ -28,25 +42,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - from: 10
-            to: 11
-            structure: keep
-          - from: 10
-            to: 11
-            structure: modern
-          - from: 11
-            to: 12
-            structure: keep
-          - from: 12
-            to: 13
-            structure: keep
+        # The chain job already walks every keep-mode transition, so pushes and
+        # pull requests add only the modern-structure path. A manual run covers
+        # each path separately, including its reviewed snapshot.
+        include: >-
+          ${{ fromJSON(github.event_name == 'workflow_dispatch'
+          && '[{"from":10,"to":11,"structure":"keep"},{"from":10,"to":11,"structure":"modern"},{"from":11,"to":12,"structure":"keep"},{"from":12,"to":13,"structure":"keep"}]'
+          || '[{"from":10,"to":11,"structure":"modern"}]') }}
 
     name: E2E Laravel ${{ matrix.from }} -> ${{ matrix.to }} (${{ matrix.structure }})
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -72,7 +80,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 

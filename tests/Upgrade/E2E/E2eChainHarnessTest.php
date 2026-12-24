@@ -195,13 +195,12 @@ PHP;
         self::assertStringContainsString('COMPOSER_NO_AUDIT', $workflow);
     }
 
-    public function test_ci_workflows_keep_manual_and_scheduled_triggers_and_use_supported_composer_flags(): void
+    public function test_ci_workflows_keep_manual_triggers_and_use_supported_composer_flags(): void
     {
         $e2e = (string) file_get_contents($this->root.'/.github/workflows/e2e.yml');
         $release = (string) file_get_contents($this->root.'/.github/workflows/release.yml');
 
         self::assertStringContainsString("  workflow_dispatch:\n", $e2e);
-        self::assertStringContainsString("  schedule:\n", $e2e);
         self::assertStringContainsString("  workflow_dispatch:\n", $release);
 
         foreach ([$e2e, $release] as $workflow) {
@@ -213,6 +212,17 @@ PHP;
                 'composer install --prefer-dist --no-interaction --no-progress --no-audit',
                 $workflow,
             );
+        }
+    }
+
+    public function test_no_ci_workflow_runs_on_a_schedule(): void
+    {
+        $workflows = glob($this->root.'/.github/workflows/*.yml');
+        self::assertIsArray($workflows);
+        self::assertNotEmpty($workflows);
+
+        foreach ($workflows as $path) {
+            self::assertDoesNotMatchRegularExpression('/^\s*schedule:/m', (string) file_get_contents($path), $path);
         }
     }
 

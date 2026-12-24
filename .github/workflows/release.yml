@@ -24,7 +24,7 @@ jobs:
 
     steps:
       - name: Checkout code and tag objects
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # check-release verifies that an annotated tag resolves to HEAD.
           fetch-depth: 0
