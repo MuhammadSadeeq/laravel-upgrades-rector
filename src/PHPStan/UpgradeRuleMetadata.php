@@ -65,6 +65,8 @@ final class UpgradeRuleMetadata
         'passwordResetSubject' => ['severity' => Finding::SEVERITY_LOW, 'guideUrl' => 'https://laravel.com/docs/13.x/upgrade#default-password-reset-subject'],
         'paginationDefaultView' => ['severity' => Finding::SEVERITY_LOW, 'guideUrl' => 'https://laravel.com/docs/13.x/upgrade#pagination-bootstrap-view-names'],
         'arrayFirstLastPolyfill' => ['severity' => Finding::SEVERITY_LOW, 'guideUrl' => 'https://laravel.com/docs/13.x/upgrade#symfony-polyfill'],
+        'nestedWhereGlobalScope' => ['severity' => Finding::SEVERITY_MEDIUM, 'guideUrl' => 'https://laravel.com/docs/13.x/upgrade#global-scope-removal-in-nested-where-conditions'],
+        'localScopeRemovesGlobalScope' => ['severity' => Finding::SEVERITY_INFO, 'guideUrl' => 'https://laravel.com/docs/13.x/upgrade#global-scope-removal-in-nested-where-conditions'],
     ];
 
     /** @return array{severity: string, guideUrl: string} */

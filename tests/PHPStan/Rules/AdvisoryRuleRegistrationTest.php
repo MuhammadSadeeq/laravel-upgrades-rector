@@ -165,6 +165,8 @@ final class AdvisoryRuleRegistrationTest extends TestCase
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\PasswordResetSubjectRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\PaginationDefaultViewRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\ArrayFirstLastPolyfillRule',
+            'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\NestedWhereGlobalScopeRemovalRule',
+            'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\LocalScopeRemovesGlobalScopeRule',
         ];
 
         self::assertSame($expected, $classes);
