@@ -107,7 +107,8 @@ final class GitCheckpointService
         $this->repositoryRoot = str_replace('\\', '/', $repository);
         $this->baselineFile = $this->projectRoot.'/.laravel-upgrade/git-baseline.json';
         $storedBaseline = $this->loadBaseline($context);
-        $this->baselinePaths = $storedBaseline['paths'] ?? $this->statusPaths($statusResult->combinedOutput());
+        $this->baselinePaths = $storedBaseline['paths']
+            ?? array_fill_keys(array_keys($this->statusPaths($statusResult->combinedOutput())), true);
         $this->pendingCodePaths = $storedBaseline['pending'] ?? [];
         $this->pendingSkeletonPaths = $storedBaseline['pendingSkeleton'] ?? [];
         $this->active = true;
@@ -338,24 +339,32 @@ final class GitCheckpointService
 
         $git = $this->binaryResolver()->gitBinary();
         $pathsToStage = array_keys($safePaths);
+        // An already staged deletion matches no file, so `git add` would
+        // reject it; `git commit --only` still records it.
+        $pathsToAdd = array_values(array_filter(
+            $pathsToStage,
+            static fn (string $path): bool => $current[$path] !== 'D ',
+        ));
 
-        try {
-            $add = $this->processRunner->run(new ProcessRequest(
-                array_merge([$git, 'add', '--'], $pathsToStage),
-                $this->gitWorkingDirectory($context),
-            ));
-        } catch (Throwable $exception) {
-            return GitCheckpointResult::failed(
-                'Git could not stage the checkpoint files: '.$exception->getMessage(),
-                ['check' => 'git-add', 'paths' => $pathsToStage],
-            );
-        }
+        if ($pathsToAdd !== []) {
+            try {
+                $add = $this->processRunner->run(new ProcessRequest(
+                    array_merge([$git, 'add', '--'], $pathsToAdd),
+                    $this->gitWorkingDirectory($context),
+                ));
+            } catch (Throwable $exception) {
+                return GitCheckpointResult::failed(
+                    'Git could not stage the checkpoint files: '.$exception->getMessage(),
+                    ['check' => 'git-add', 'paths' => $pathsToStage],
+                );
+            }
 
-        if (! $add->isSuccessful()) {
-            return GitCheckpointResult::failed(
-                'Git could not stage the checkpoint files.',
-                ['check' => 'git-add', 'paths' => $pathsToStage, 'process' => $this->processData($add)],
-            );
+            if (! $add->isSuccessful()) {
+                return GitCheckpointResult::failed(
+                    'Git could not stage the checkpoint files.',
+                    ['check' => 'git-add', 'paths' => $pathsToStage, 'process' => $this->processData($add)],
+                );
+            }
         }
 
         try {
@@ -390,7 +399,7 @@ final class GitCheckpointService
         );
     }
 
-    /** @return array<string, true>|null */
+    /** @return array<string, string>|null path => porcelain status code */
     private function currentStatus(UpgradeContext $context): ?array
     {
         $git = $this->binaryResolver()->gitBinary();
@@ -424,7 +433,7 @@ final class GitCheckpointService
         return $paths;
     }
 
-    /** @return array<string, true> */
+    /** @return array<string, string> path => porcelain status code */
     private function statusPaths(string $output): array
     {
         $paths = [];
@@ -439,18 +448,20 @@ final class GitCheckpointService
             }
 
             $path = substr($record, 3);
+            $status = substr($record, 0, 2);
 
             if ($path !== '') {
-                $paths[$path] = true;
+                $paths[$path] = $status;
             }
 
-            // Porcelain v1 -z emits the new path as a second NUL-delimited
-            // record for renames/copies. Include it in the safety set too.
+            // Porcelain v1 -z emits the original path as a second
+            // NUL-delimited record for renames/copies. Include it in the
+            // safety set too; a staged rename has already removed it.
             if (($record[0] === 'R' || $record[0] === 'C') && isset($records[$index + 1])) {
-                $renamedPath = $records[++$index];
+                $originalPath = $records[++$index];
 
-                if ($renamedPath !== '') {
-                    $paths[$renamedPath] = true;
+                if ($originalPath !== '') {
+                    $paths[$originalPath] = $status === 'R ' ? 'D ' : $status;
                 }
             }
         }

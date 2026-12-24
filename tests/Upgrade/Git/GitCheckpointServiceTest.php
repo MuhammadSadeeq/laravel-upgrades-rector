@@ -13,11 +13,13 @@ use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradeRunResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRequest;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRunner;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\SymfonyProcessRunner;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\StepInterface;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\StepResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\UpgradeContext;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use Symfony\Component\Process\Process;
 
 final class GitCheckpointServiceTest extends TestCase
 {
@@ -428,6 +430,52 @@ final class GitCheckpointServiceTest extends TestCase
         self::assertSame($gitignore, file_get_contents($this->projectDirectory.'/.gitignore'));
     }
 
+    public function test_checkpoints_commit_deleted_files_in_a_real_repository(): void
+    {
+        mkdir($this->projectDirectory.'/app/Http', 0777, true);
+        mkdir($this->projectDirectory.'/app/Console', 0777, true);
+        mkdir($this->projectDirectory.'/tests', 0777, true);
+
+        foreach (['app/Http/Kernel.php', 'app/Console/Kernel.php', 'tests/CreatesApplication.php', 'app/keep.php'] as $file) {
+            file_put_contents($this->projectDirectory.'/'.$file, "<?php\n");
+        }
+
+        $this->git('init', '--quiet');
+        $this->git('config', 'user.email', 'upgrade@example.com');
+        $this->git('config', 'user.name', 'Upgrade');
+        $this->git('config', 'commit.gpgsign', 'false');
+        $this->git('add', '.');
+        $this->git('commit', '--quiet', '-m', 'initial');
+
+        $service = new GitCheckpointService(new SymfonyProcessRunner);
+        $context = $this->context();
+        self::assertTrue($service->prepare($context)->isSuccessful());
+
+        unlink($this->projectDirectory.'/app/Http/Kernel.php');
+        rmdir($this->projectDirectory.'/app/Http');
+        $this->git('rm', '--quiet', 'tests/CreatesApplication.php');
+        file_put_contents($this->projectDirectory.'/app/keep.php', "<?php\n// changed\n");
+
+        $skeleton = $service->afterStep('skeleton', $context, StepResult::successful([
+            'app/Http/Kernel.php',
+            'tests/CreatesApplication.php',
+            'app/keep.php',
+        ]));
+
+        self::assertTrue($skeleton->isSuccessful(), $skeleton->message.' '.json_encode($skeleton->data));
+
+        unlink($this->projectDirectory.'/app/Console/Kernel.php');
+        $service->afterStep('code', $context, StepResult::successful(['app/Console/Kernel.php']));
+        $post = $service->afterStep('post', $context, StepResult::successful());
+
+        self::assertTrue($post->isSuccessful(), $post->message.' '.json_encode($post->data));
+        self::assertSame(
+            "app/keep.php\n",
+            $this->git('ls-tree', '-r', '--name-only', 'HEAD'),
+        );
+        self::assertSame('', $this->git('status', '--porcelain', '--', 'app', 'tests'));
+    }
+
     public function test_non_repository_is_a_safe_skip(): void
     {
         $runner = new GitCheckpointFakeRunner([$this->processResult(128, '', 'not a repository')]);
@@ -658,6 +706,14 @@ final class GitCheckpointServiceTest extends TestCase
         }
 
         return $steps;
+    }
+
+    private function git(string ...$arguments): string
+    {
+        $process = new Process(['git', ...$arguments], $this->projectDirectory);
+        $process->mustRun();
+
+        return $process->getOutput();
     }
 
     private function processResult(int $exitCode, string $output = '', string $error = ''): ProcessResult
