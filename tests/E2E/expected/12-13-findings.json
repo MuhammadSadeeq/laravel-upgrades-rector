@@ -21,11 +21,27 @@
     },
     {
         "ruleId": "laravelUpgrade.configDefaultChanged",
+        "file": "config/cache.php"
+    },
+    {
+        "ruleId": "laravelUpgrade.configDefaultChanged",
         "file": "config/database.php"
     },
     {
         "ruleId": "laravelUpgrade.configKeyRemoved",
         "file": "config/logging.php"
+    },
+    {
+        "ruleId": "laravelUpgrade.contractTodo",
+        "file": "app/Services/MyCacheRepository.php"
+    },
+    {
+        "ruleId": "laravelUpgrade.contractTodo",
+        "file": "app/Services/MyCacheStore.php"
+    },
+    {
+        "ruleId": "laravelUpgrade.contractTodo",
+        "file": "app/Services/MyQueue.php"
     },
     {
         "ruleId": "laravelUpgrade.databaseDrivers",
@@ -72,23 +88,15 @@
         "file": "resources/js/bootstrap.js"
     },
     {
+        "ruleId": "laravelUpgrade.skeletonStructurePreserved",
+        "file": "bootstrap/app.php"
+    },
+    {
         "ruleId": "laravelUpgrade.sqliteConnection",
         "file": ".env"
     },
     {
         "ruleId": "laravelUpgrade.sqliteConnection",
         "file": "config/database.php"
-    },
-    {
-        "ruleId": "return.missing",
-        "file": "app/Services/MyCacheRepository.php"
-    },
-    {
-        "ruleId": "return.missing",
-        "file": "app/Services/MyCacheStore.php"
-    },
-    {
-        "ruleId": "variable.undefined",
-        "file": "routes/console.php"
     }
 ]
