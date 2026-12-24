@@ -88,7 +88,7 @@ final class ComposerCli
             array_merge([$this->resolveComposerBinary()], $arguments),
             $this->workingDirectory
         );
-        $process->setTimeout(300);
+        $process->setTimeout(ComposerProcessAdapter::TIMEOUT_SECONDS);
         $process->mustRun();
     }
 
@@ -103,7 +103,7 @@ final class ComposerCli
             array_merge([$this->resolveComposerBinary()], $arguments),
             $this->workingDirectory
         );
-        $process->setTimeout(300);
+        $process->setTimeout(ComposerProcessAdapter::TIMEOUT_SECONDS);
         $process->run();
 
         return new ProcessResult(

@@ -17,6 +17,9 @@ use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRunner;
  */
 final class ComposerProcessAdapter
 {
+    /** Solving and installing a large application takes well over the default process timeout. */
+    public const TIMEOUT_SECONDS = 1800.0;
+
     public function __construct(
         private readonly ProcessRunner $processRunner,
         private readonly BinaryResolver $binaryResolver = new BinaryResolver,
@@ -250,7 +253,12 @@ final class ComposerProcessAdapter
      */
     private function run(array $arguments, string $workingDirectory, ?array $environment = null): ProcessResult
     {
-        return $this->processRunner->run(new ProcessRequest($arguments, $workingDirectory, environment: $environment));
+        return $this->processRunner->run(new ProcessRequest(
+            $arguments,
+            $workingDirectory,
+            self::TIMEOUT_SECONDS,
+            $environment,
+        ));
     }
 
     /** @return non-empty-string */

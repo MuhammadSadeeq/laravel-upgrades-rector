@@ -21,6 +21,7 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Symfony\Component\Process\Exception\ProcessFailedException;
+use Symfony\Component\Process\Exception\ProcessTimedOutException;
 
 /**
  * Computes and applies the dependency changes required to move a project to
@@ -136,7 +137,7 @@ HELP
             $style->error($exception->getMessage());
 
             return Command::FAILURE;
-        } catch (ProcessFailedException $exception) {
+        } catch (ProcessFailedException|ProcessTimedOutException $exception) {
             // A require/remove step failed mid-apply: the manifest may already
             // be partially edited. Report the captured output instead of a raw
             // stack trace so the user can fix and re-run.
