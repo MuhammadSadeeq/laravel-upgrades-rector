@@ -87,6 +87,16 @@ final class VerifyStep implements StepInterface
             ];
         }
 
+        foreach ($changed['deleted'] as $file) {
+            $relative = $this->relativePath($file, $project) ?? basename($file);
+            $checks[] = [
+                'id' => 'lint:'.$relative,
+                'status' => 'skipped',
+                'reason' => 'deleted',
+                'file' => $relative,
+            ];
+        }
+
         foreach ($changed['files'] as $file) {
             if (strtolower(pathinfo($file, PATHINFO_EXTENSION)) !== 'php') {
                 $checks[] = [
@@ -506,7 +516,10 @@ final class VerifyStep implements StepInterface
     }
 
     /**
-     * @return array{files: list<string>, deferred: list<string>, invalid: list<string>}
+     * A contained path that does not exist is a file that a preview has yet to
+     * create, or one the upgrade (or the user) deleted once it has been applied.
+     *
+     * @return array{files: list<string>, deferred: list<string>, deleted: list<string>, invalid: list<string>}
      */
     private function changedFiles(UpgradeContext $context, string $project): array
     {
@@ -524,10 +537,11 @@ final class VerifyStep implements StepInterface
 
         $files = [];
         $deferred = [];
+        $deleted = [];
         $invalid = [];
 
         foreach (array_values(array_unique($values)) as $value) {
-            $resolved = $this->resolveChangedFile($project, $value, $context->isPlanMode());
+            $resolved = $this->resolveChangedFile($project, $value);
 
             if ($resolved === null) {
                 $invalid[] = $value;
@@ -535,18 +549,21 @@ final class VerifyStep implements StepInterface
                 continue;
             }
 
-            if ($resolved['deferred']) {
+            if (! $resolved['missing']) {
+                $files[] = $resolved['path'];
+            } elseif ($context->isPlanMode()) {
                 $deferred[] = $resolved['path'];
             } else {
-                $files[] = $resolved['path'];
+                $deleted[] = $resolved['path'];
             }
         }
 
         sort($files);
         sort($deferred);
+        sort($deleted);
         sort($invalid);
 
-        return ['files' => $files, 'deferred' => $deferred, 'invalid' => $invalid];
+        return ['files' => $files, 'deferred' => $deferred, 'deleted' => $deleted, 'invalid' => $invalid];
     }
 
     /**
@@ -1044,11 +1061,11 @@ final class VerifyStep implements StepInterface
 
     /**
      * Resolve a changed file while preserving the distinction between an
-     * existing file and a safe file that is only present in a plan preview.
+     * existing file and a safe path at which no file exists.
      *
-     * @return array{path: string, deferred: bool}|null
+     * @return array{path: string, missing: bool}|null
      */
-    private function resolveChangedFile(string $project, string $path, bool $allowDeferred): ?array
+    private function resolveChangedFile(string $project, string $path): ?array
     {
         $project = rtrim(str_replace('\\', '/', $project), '/');
         $normalized = str_replace('\\', '/', $path);
@@ -1073,7 +1090,7 @@ final class VerifyStep implements StepInterface
         $existing = $this->projectFile($project, $path);
 
         if ($existing !== null) {
-            return ['path' => $existing, 'deferred' => false];
+            return ['path' => $existing, 'missing' => false];
         }
 
         $candidate = $absolute
@@ -1103,15 +1120,11 @@ final class VerifyStep implements StepInterface
 
             return [
                 'path' => str_replace('\\', '/', $resolved),
-                'deferred' => false,
+                'missing' => false,
             ];
         }
 
-        if (! $allowDeferred) {
-            return null;
-        }
-
-        // realpath() fails for a planned file that does not exist yet. Walk
+        // realpath() fails for a planned or deleted file. Walk
         // back to the nearest existing ancestor and resolve that ancestor so
         // every existing symlink component is still checked for an escape.
         $ancestor = $candidate;
@@ -1143,7 +1156,7 @@ final class VerifyStep implements StepInterface
 
         return [
             'path' => $deferredPath,
-            'deferred' => true,
+            'missing' => true,
         ];
     }
 
