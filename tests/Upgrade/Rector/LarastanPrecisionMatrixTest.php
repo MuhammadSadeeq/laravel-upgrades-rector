@@ -332,7 +332,11 @@ PHP);
                 ."});\n";
         }
 
-        $autoload .= 'require_once '.var_export($this->repoRoot.'/vendor/autoload.php', true).";\n";
+        // Append the repository loader so the framework tree wins for packages
+        // both trees ship: a real project resolves a single Symfony version.
+        $autoload .= '$repoLoader = require '.var_export($this->repoRoot.'/vendor/autoload.php', true).";\n"
+            ."\$repoLoader->unregister();\n"
+            ."\$repoLoader->register(false);\n";
 
         if ($withLarastan) {
             $autoload .= "if (!defined('Larastan\\\\Larastan\\\\LARAVEL_VERSION')) { define('Larastan\\\\Larastan\\\\LARAVEL_VERSION', ".var_export($laravelVersion, true)."); }\n";
