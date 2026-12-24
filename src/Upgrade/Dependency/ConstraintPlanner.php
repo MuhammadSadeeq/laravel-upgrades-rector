@@ -22,20 +22,33 @@ use MuhammadSadeeq\LaravelUpgradesRector\Support\Compat\CompatFileLoader;
  * - the `php` platform requirement additionally must not admit ANY version
  *   below the required floor (e.g. `^8.1` becomes `^8.2` even though `^8.1`
  *   admits 8.2), matching the upgrade guides;
- * - removals happen only when nothing else locked requires the package.
+ * - removals happen only when nothing else locked requires the package and the
+ *   application's own code does not use it.
  */
 final class ConstraintPlanner
 {
     private const PLATFORM_PACKAGE = 'php';
 
+    /**
+     * Namespaces whose use by the application keeps a removable package.
+     *
+     * @var array<string, string>
+     */
+    private const PACKAGE_NAMESPACES = [
+        'doctrine/dbal' => 'Doctrine\\DBAL\\',
+        'spatie/once' => 'Spatie\\Once\\',
+    ];
+
     public function __construct(
         private readonly CompatibilityMatrix $matrix,
         private readonly string $removalsJsonPath,
+        private readonly ApplicationUsageFinder $usageFinder = new ApplicationUsageFinder,
     ) {}
 
     /**
      * @param  array<string, mixed>  $manifest  decoded composer.json
      * @param  array<string, array<string, mixed>>  $lockedPackages  decoded composer.lock entries keyed by name
+     * @param  string|null  $projectDirectory  scanned for application code that uses a removable package
      * @return list<DependencyDecision>
      */
     public function planAll(
@@ -43,9 +56,10 @@ final class ConstraintPlanner
         array $manifest,
         array $lockedPackages,
         ?string $constraintPolicy = null,
+        ?string $projectDirectory = null,
     ): array {
         $constraintPolicy = $this->effectiveConstraintPolicy($manifest, $constraintPolicy);
-        $decisions = $this->planRemovals($targetMajor, $manifest, $lockedPackages);
+        $decisions = $this->planRemovals($targetMajor, $manifest, $lockedPackages, $projectDirectory);
 
         $handledByRemovalPolicy = [];
 
@@ -291,14 +305,19 @@ final class ConstraintPlanner
     }
 
     /**
-     * Removals are only safe when no other locked package requires the package.
+     * Removals are only safe when no other locked package requires the package
+     * and the application does not use it itself.
      *
      * @param  array<string, mixed>  $manifest
      * @param  array<string, array<string, mixed>>  $lockedPackages
      * @return list<DependencyDecision>
      */
-    public function planRemovals(int $targetMajor, array $manifest, array $lockedPackages): array
-    {
+    public function planRemovals(
+        int $targetMajor,
+        array $manifest,
+        array $lockedPackages,
+        ?string $projectDirectory = null,
+    ): array {
         $decisions = [];
         $removals = $this->removalsFor($targetMajor);
 
@@ -309,16 +328,16 @@ final class ConstraintPlanner
                 continue;
             }
 
-            $requiredBy = $this->lockedRequirers($package, $lockedPackages);
+            $keepReason = $this->keepReason($package, $lockedPackages, $projectDirectory);
 
-            if ($requiredBy !== []) {
+            if ($keepReason !== null) {
                 $decisions[] = new DependencyDecision(
                     $package,
                     $section,
                     $this->currentConstraint($manifest, $package),
                     null,
                     DependencyDecision::ACTION_KEEP,
-                    'kept — still required by '.implode(', ', $requiredBy),
+                    $keepReason,
                     $this->installedVersion($package, $lockedPackages),
                     $this->installedSource($package, $lockedPackages),
                 );
@@ -339,6 +358,26 @@ final class ConstraintPlanner
         }
 
         return $decisions;
+    }
+
+    /** @param  array<string, array<string, mixed>>  $lockedPackages */
+    private function keepReason(string $package, array $lockedPackages, ?string $projectDirectory): ?string
+    {
+        $requiredBy = $this->lockedRequirers($package, $lockedPackages);
+
+        if ($requiredBy !== []) {
+            return 'kept — still required by '.implode(', ', $requiredBy);
+        }
+
+        $namespace = self::PACKAGE_NAMESPACES[$package] ?? null;
+
+        if ($namespace === null || $projectDirectory === null) {
+            return null;
+        }
+
+        $files = $this->usageFinder->filesUsing($projectDirectory, $namespace);
+
+        return $files === [] ? null : 'kept — used by the application in '.implode(', ', $files);
     }
 
     private function isCompatible(string $package, string $minimum, string $currentConstraint): bool

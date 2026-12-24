@@ -57,6 +57,7 @@ final class DependencyStep implements StepInterface
                 $manifest,
                 $lockedPackages,
                 $constraintPolicy,
+                $context->workingDirectory,
             );
             $guideAnalysis = $this->packageGuideAnalyzer->analyze(
                 $decisions,

@@ -175,7 +175,7 @@ HELP
         );
 
         /** @var list<DependencyDecision> $decisions */
-        $decisions = $planner->planAll($targetMajor, $manifest, $lockedPackages, $constraintPolicy);
+        $decisions = $planner->planAll($targetMajor, $manifest, $lockedPackages, $constraintPolicy, $workingDirectory);
         $guideAnalysis = (new PackageGuideAnalyzer(new PackageGuideCatalog(
             dirname(__DIR__, 4).'/resources/compat/package-guides.json',
         )))->analyze($decisions, $targetMajor, $workingDirectory);
