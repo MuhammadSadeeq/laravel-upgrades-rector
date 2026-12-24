@@ -747,7 +747,7 @@ PHP
         self::assertFileDoesNotExist($this->directory.'/app/Http/Kernel.php');
         self::assertStringContainsString('$middleware->alias(', (string) file_get_contents($this->directory.'/bootstrap/app.php'));
 
-        $aboutOutput = $this->runRuntimeCommand([PHP_BINARY, 'artisan', 'about', '--json']);
+        $aboutOutput = $this->runPhp(['artisan', 'about', '--json']);
         $about = json_decode($aboutOutput, true, 512, JSON_THROW_ON_ERROR);
         self::assertIsArray($about);
         $environment = $about['environment'] ?? null;
@@ -756,7 +756,7 @@ PHP
         self::assertIsString($version, $aboutOutput);
         self::assertStringStartsWith('11.', $version);
 
-        $routes = json_decode($this->runRuntimeCommand([PHP_BINARY, 'artisan', 'route:list', '--json']), true, 512, JSON_THROW_ON_ERROR);
+        $routes = json_decode($this->runPhp(['artisan', 'route:list', '--json']), true, 512, JSON_THROW_ON_ERROR);
         self::assertIsArray($routes);
         $routeByUri = [];
 
@@ -789,7 +789,7 @@ PHP
         self::assertIsArray($middleware);
         self::assertContains('probe', $middleware);
 
-        $response = json_decode($this->runRuntimeCommand([PHP_BINARY, 'runtime-probe.php']), true, 512, JSON_THROW_ON_ERROR);
+        $response = json_decode($this->runPhp(['runtime-probe.php']), true, 512, JSON_THROW_ON_ERROR);
         self::assertIsArray($response);
         self::assertSame(200, $response['status'] ?? null);
         $body = $response['body'] ?? null;
@@ -818,7 +818,7 @@ PHP
         self::assertSame('App\\Http\\Middleware\\ProbeMiddleware', $aliases['probe'] ?? null);
 
         if (is_file($vendor.'/bin/phpunit')) {
-            $this->runRuntimeCommand([PHP_BINARY, 'artisan', 'test', '--compact']);
+            $this->runPhp(['artisan', 'test', '--compact']);
         }
 
         $afterFirstRun = $this->fileContents($this->directory);
@@ -956,10 +956,15 @@ PHP
         ));
     }
 
-    /** @param list<string> $command */
-    private function runRuntimeCommand(array $command): string
+    /**
+     * Diagnostics go to stderr so that deprecations emitted by the framework
+     * while it loads its own configuration cannot corrupt the JSON on stdout.
+     *
+     * @param  list<string>  $arguments
+     */
+    private function runPhp(array $arguments): string
     {
-        $process = new Process($command, $this->directory);
+        $process = new Process([PHP_BINARY, '-d', 'display_errors=stderr', ...$arguments], $this->directory);
         $process->setTimeout(60);
         $process->run();
 
