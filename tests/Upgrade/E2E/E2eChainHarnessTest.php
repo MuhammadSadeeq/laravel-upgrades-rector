@@ -167,8 +167,12 @@ foreach ($fixtures as $name => $source) {
 
 echo json_encode($results, JSON_THROW_ON_ERROR);
 PHP;
+        // Older dependency releases emit deprecations on newer PHP; keep them
+        // off stdout, which carries the JSON result.
         $process = new Process([
             PHP_BINARY,
+            '-d',
+            'display_errors=stderr',
             '-r',
             $runner,
             $this->root.'/bin/e2e-chain',
