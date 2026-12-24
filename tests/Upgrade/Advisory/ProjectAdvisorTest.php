@@ -7,6 +7,7 @@ namespace MuhammadSadeeq\LaravelUpgradesRector\Tests\Upgrade\Advisory;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Advisory\ProjectAdvisor;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Report\Finding;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Report\FindingCollector;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class ProjectAdvisorTest extends TestCase
@@ -101,6 +102,44 @@ final class ProjectAdvisorTest extends TestCase
         self::assertNotContains('laravelUpgrade.publishedVendorViews', $ruleIds);
         self::assertNotContains('laravelUpgrade.boostAvailability', $ruleIds);
         self::assertNotContains('laravelUpgrade.skeletonFileRemoved', $ruleIds);
+    }
+
+    /** @return iterable<string, array{string, string, string, string, bool}> */
+    public static function carbonWeekStartProjects(): iterable
+    {
+        $fromEnv = "<?php\nreturn ['locale' => env('APP_LOCALE', 'en'), 'fallback_locale' => 'en_US'];\n";
+        $call = '$date->startOfWeek();';
+
+        yield 'Sunday-start locale from the environment' => ['3.8.4', $fromEnv, 'APP_LOCALE=en_US', $call, true];
+        yield 'Sunday-start locale literal' => ['3.8.4', "<?php\nreturn ['locale' => 'en_US'];\n", '', $call, true];
+        yield 'locale changed at runtime' => ['3.8.4', $fromEnv, '', 'App::setLocale($locale); $date->endOfWeek();', true];
+        yield 'locale inherited from the framework config' => ['3.8.4', "<?php\nreturn [];\n", 'APP_LOCALE=en_US', $call, true];
+        yield 'default locale' => ['3.8.4', $fromEnv, '', $call, false];
+        yield 'environment ignored by a literal locale' => ['3.8.4', "<?php\nreturn ['locale' => 'en'];\n", 'APP_LOCALE=en_US', $call, false];
+        yield 'explicit first day' => ['3.8.4', $fromEnv, 'APP_LOCALE=en_US', '$date->startOfWeek(Carbon::MONDAY);', false];
+        yield 'Carbon 2 retained' => ['2.73.0', $fromEnv, 'APP_LOCALE=en_US', $call, false];
+    }
+
+    #[DataProvider('carbonWeekStartProjects')]
+    public function test_reports_week_boundaries_only_when_the_locale_can_move_them(
+        string $carbonVersion,
+        string $appConfig,
+        string $env,
+        string $code,
+        bool $reported,
+    ): void {
+        $this->write('composer.lock', json_encode([
+            'packages' => [['name' => 'nesbot/carbon', 'version' => $carbonVersion]],
+        ], JSON_THROW_ON_ERROR));
+        $this->write('config/app.php', $appConfig);
+        $this->write('.env', $env."\n");
+        $this->write('app/Support/Week.php', "<?php\n".$code."\n");
+
+        $collector = new FindingCollector;
+        (new ProjectAdvisor($this->root.'/config', 12))->scan($collector);
+        $ruleIds = array_map(static fn (Finding $finding): string => $finding->ruleId, $collector->all());
+
+        self::assertSame($reported, in_array('laravelUpgrade.carbonWeekStartLocale', $ruleIds, true));
     }
 
     private function write(string $relative, string $contents): void

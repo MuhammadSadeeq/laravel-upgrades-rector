@@ -12,7 +12,6 @@ use PhpParser\Node\Expr\MethodCall;
 use PhpParser\Node\Expr\NullsafeMethodCall;
 use PhpParser\Node\Expr\Variable;
 use PhpParser\Node\Identifier;
-use PhpParser\Node\VariadicPlaceholder;
 
 /**
  * Finds calls that remove a global scope from a given Eloquent builder
@@ -84,7 +83,7 @@ final class GlobalScopeRemovalFinder
     }
 
     /**
-     * @param  array<Arg|VariadicPlaceholder>  $arguments
+     * @param  array<mixed>  $arguments
      * @param  list<string>  $builders
      */
     private static function callbackRemovesScope(array $arguments, array $builders): bool

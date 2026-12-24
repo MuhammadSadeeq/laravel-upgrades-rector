@@ -40,6 +40,9 @@ final class AdvisoryRuleRegistrationTest extends TestCase
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\DiffForHumansOptionsRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\CarbonIntervalFloatSupportRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\SetTestNowCopySemanticsRule',
+            'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\CarbonIntervalEmptyDefaultRule',
+            'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\CarbonSignedFloatDiffAliasRule',
+            'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\CarbonUnitValueRule',
         ];
 
         self::assertSame($expected, $classes);
