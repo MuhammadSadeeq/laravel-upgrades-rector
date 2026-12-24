@@ -7,7 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Changes for the next release will be documented here.
+### Added
+
+- `to --strict` pauses on review findings until their current token is passed to
+  `continue --acknowledge`, and requires the full flow with passing tests.
+- Reviewed skeleton conflict resolutions are applied when a run continues.
+- Generated contract methods that still need an implementation are reported.
+- Laravel 13 advisories for global scopes removed inside nested `where` closures.
+- Carbon 3 advisories for numeric strings, decimal units, empty intervals, signed
+  float differences, and locale-dependent week starts.
+- Symfony 8 console and process components are supported.
+
+### Changed
+
+- The Laravel 13 skeleton follows `laravel/laravel` v13.11.0.
+- Composer dist archives no longer contain tests and maintainer tooling.
+- Composer operations may run for 30 minutes instead of 5.
+
+### Fixed
+
+- Rector 2.9 no longer aborts the Laravel 11, 12, and 13 code steps.
+- Applications whose `composer.json` has no name, description, or license, or
+  pins an exact version, are no longer rejected. Invalid manifests still are.
+- `doctrine/dbal` and `spatie/once` are kept when application code uses them.
+- `--structure=modern` upgrades no longer fail verification because of the files
+  they delete.
+- Partial removal of unused Doctrine imports from one `use` statement is saved.
+- Applications on a server database no longer need a minimum SQLite version.
+- Projects in a repository subdirectory no longer fail preflight after `plan`.
+- Checkpoints accept files whose deletion was already staged.
+- Resolved findings are reconciled across retries, and files that exist only in
+  an upgrade plan no longer fail its verification.
 
 ## [1.0.6] — 2026-09-10
 
