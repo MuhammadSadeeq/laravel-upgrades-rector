@@ -30,16 +30,6 @@ use Symfony\Component\Process\Exception\ProcessTimedOutException;
  */
 final class DepsCommand extends Command
 {
-    /**
-     * @var string|null
-     */
-    protected static $defaultName = 'deps';
-
-    /**
-     * @var string|null
-     */
-    protected static $defaultDescription = 'Compute (or apply) composer.json dependency changes for a Laravel major upgrade';
-
     public function __construct(
         ?SupportPolicy $supportPolicy = null,
         ?ProjectVersionDetector $versionDetector = null,

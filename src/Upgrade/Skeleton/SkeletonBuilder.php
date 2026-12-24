@@ -52,15 +52,21 @@ final class SkeletonBuilder
         ?Closure $rename = null,
         ?Closure $clock = null,
     ) {
-        $this->processRunner = $processRunner ?? static function (array $arguments, int $timeout): string {
-            $process = new Process($arguments);
-            $process->setTimeout($timeout);
-            $process->mustRun();
-
-            return $process->getOutput();
-        };
+        $this->processRunner = $processRunner ?? self::runProcess(...);
         $this->rename = $rename ?? static fn (string $from, string $to): bool => rename($from, $to);
         $this->clock = $clock ?? static fn (): string => gmdate(DATE_ATOM);
+    }
+
+    /**
+     * @param  list<string>  $arguments
+     */
+    private static function runProcess(array $arguments, int $timeout): string
+    {
+        $process = new Process($arguments);
+        $process->setTimeout($timeout);
+        $process->mustRun();
+
+        return $process->getOutput();
     }
 
     /**
