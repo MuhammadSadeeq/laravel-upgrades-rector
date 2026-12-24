@@ -290,8 +290,10 @@ final class PreflightStep implements StepInterface
         if (is_file($environmentFile)) {
             $environment = file_get_contents($environmentFile);
 
-            if ($environment !== false && preg_match('/^\s*DB_CONNECTION\s*=\s*(["\']?)sqlite\1\s*$/mi', $environment) === 1) {
-                return true;
+            if ($environment !== false && preg_match('/^\s*DB_CONNECTION\s*=\s*(["\']?)(sqlite|mysql|mariadb|pgsql|sqlsrv)\1\s*$/mi', $environment, $matches) === 1) {
+                // The stock config/database.php always defines an sqlite
+                // connection, so a selected server database takes precedence.
+                return strtolower($matches[2]) === 'sqlite';
             }
         }
 
