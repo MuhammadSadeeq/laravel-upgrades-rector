@@ -46,7 +46,7 @@ changes, and contract changes from verified sources.
 
 `SkeletonStep` classifies and merges snapshots in `resources/skeletons/{major}`;
 provenance is `resources/skeletons/MANIFEST.json`. Current pinned
-`laravel/laravel` tags are `v10.3.3`, `v11.6.1`, `v12.12.2`, and `v13.10.1`.
+`laravel/laravel` tags are `v10.3.3`, `v11.6.1`, `v12.12.2`, and `v13.11.0`.
 
 For Laravel 14:
 
