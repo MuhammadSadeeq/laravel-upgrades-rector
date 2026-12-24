@@ -91,7 +91,7 @@ CODE_SAMPLE,
         );
     }
 
-    private function refactorUseStatement(Use_ $use): ?int
+    private function refactorUseStatement(Use_ $use): int|Use_|null
     {
         $keptUseItems = [];
         $removedCount = 0;
@@ -132,7 +132,7 @@ CODE_SAMPLE,
 
         $use->uses = $keptUseItems;
 
-        return null;
+        return $use;
     }
 
     private function refactorStaticCall(StaticCall $staticCall): ?Node
