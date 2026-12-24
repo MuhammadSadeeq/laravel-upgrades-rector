@@ -1184,13 +1184,18 @@ function assertStateOptions(array $state, string $composerProxy, string $structu
         'noInstall' => false,
         'noInteraction' => true,
         'structure' => $structure,
-        'constraintPolicy' => 'replace',
     ];
 
     foreach ($expectedOptions as $key => $expected) {
         if (($state['options'][$key] ?? null) !== $expected) {
             throw new RuntimeException(sprintf('state.json option %s is not persisted as expected', $key));
         }
+    }
+
+    // Without --constraint-policy the policy is derived from the project type
+    // on every run, so the journal must not pin one the user never chose.
+    if (($state['options']['constraintPolicy'] ?? null) !== null) {
+        throw new RuntimeException('state.json pins a constraintPolicy that was not requested');
     }
 }
 
