@@ -213,7 +213,7 @@ final class UpdateHttpClientThrowSignaturesRector extends AbstractRector
     {
         $hasImport = false;
 
-        $this->traverseNodesWithCallable($this->file->getNewStmts(), function (Node $node) use ($fullyQualifiedName, &$hasImport): ?int {
+        $this->traverseNodesWithCallable($this->getFile()->getNewStmts(), function (Node $node) use ($fullyQualifiedName, &$hasImport): ?int {
             if (! $node instanceof Use_) {
                 return null;
             }

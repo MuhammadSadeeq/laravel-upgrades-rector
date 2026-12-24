@@ -17,7 +17,9 @@ use SplFileInfo;
  * - no `new Name('With\Backslashes')` — relative/mangled FQCNs silently
  *   produce wrong ::class resolution in namespaced files; use FullyQualified;
  * - no legacy php-parser AST constructs (Class_::MODIFIER_* constants,
- *   PropertyProperty nodes).
+ *   PropertyProperty nodes);
+ * - no `$this->file` in rules: AbstractRector dropped that property within the
+ *   supported Rector range; use getFile().
  */
 final class CodeStyleGatesTest extends TestCase
 {
@@ -112,6 +114,25 @@ final class CodeStyleGatesTest extends TestCase
                 $this->relative($file).' must report advisories outside the default Rector output.'
             );
         }
+    }
+
+    public function test_rector_rules_access_the_current_file_through_get_file(): void
+    {
+        $violations = [];
+
+        foreach ($this->srcFiles('src/Rector') as $file) {
+            foreach (file($file->getPathname()) ?: [] as $index => $line) {
+                if (preg_match('/\$this->file\b/', $line) === 1) {
+                    $violations[] = sprintf(
+                        '%s:%d uses $this->file, which newer Rector releases no longer define; use $this->getFile().',
+                        $this->relative($file),
+                        $index + 1
+                    );
+                }
+            }
+        }
+
+        self::assertSame([], $violations, implode("\n", $violations));
     }
 
     public function test_composer_test_script_covers_every_environment(): void
