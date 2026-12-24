@@ -403,7 +403,6 @@ final class ChainStructureTest extends TestCase
     private function kernelArray(object $kernel, string $propertyName): array
     {
         $property = (new \ReflectionObject($kernel))->getProperty($propertyName);
-        $property->setAccessible(true);
         $value = $property->getValue($kernel);
 
         self::assertIsArray($value);
