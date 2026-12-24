@@ -1282,6 +1282,7 @@ final class UpgradeReportGeneratorTest extends TestCase
         (new ReportWriter)->writeJson([], [], $this->directory);
     }
 
+    /** @phpstan-impure */
     private function reportProjectComposer(): string
     {
         $contents = file_get_contents($this->directory.'/.laravel-upgrade/report.json');

@@ -576,6 +576,7 @@ final class CompatibilityMatrixBuilderTest extends TestCase
         $queried = [];
         $client = new PackagistClient(static function (string $url) use (&$queried): array {
             $name = preg_replace('~^/p2/(.+)\.json$~', '$1', (string) parse_url($url, PHP_URL_PATH));
+            self::assertIsString($name);
             $queried[] = $name;
 
             return ['status' => 200, 'body' => json_encode(['packages' => [

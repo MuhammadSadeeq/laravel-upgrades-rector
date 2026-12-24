@@ -72,9 +72,12 @@ final class ImageRuleExcludesSvgRule implements Rule
     }
 
     /**
+     * Accepts any node because the argument placeholder types differ between
+     * supported php-parser releases; only a real argument is inspected.
+     *
      * @return list<IdentifierRuleError>
      */
-    private function errorsForRulesArgument(Arg|Node\VariadicPlaceholder|null $argument): array
+    private function errorsForRulesArgument(?Node $argument): array
     {
         if (! $argument instanceof Arg) {
             return [];
