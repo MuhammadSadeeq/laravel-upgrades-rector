@@ -66,7 +66,7 @@ final class ComposerCli
 
     public function validate(): ProcessResult
     {
-        return $this->capture(['validate', '--strict', '--no-check-lock']);
+        return $this->capture(ComposerProcessAdapter::validateArguments(checkLock: false));
     }
 
     public function updateDryRun(): ProcessResult

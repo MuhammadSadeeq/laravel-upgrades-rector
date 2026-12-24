@@ -219,9 +219,9 @@ HELP
         $validation = $composerCli->validate();
 
         if ($validation->isSuccessful()) {
-            $style->success('composer validate --strict passed.');
+            $style->success('composer validate passed.');
         } else {
-            $style->error("composer validate --strict failed:\n".$this->indent($validation->output));
+            $style->error("composer validate failed:\n".$this->indent($validation->output));
         }
 
         $solverResult = $composerCli->updateDryRun();

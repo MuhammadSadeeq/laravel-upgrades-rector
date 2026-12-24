@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step;
 
 use JsonException;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\ComposerProcessAdapter;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\BinaryResolver;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRequest;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessResult;
@@ -131,7 +132,7 @@ final class PreflightStep implements StepInterface
 
         try {
             $validation = $this->processRunner->run(new ProcessRequest(
-                [$composerBinary, 'validate', '--strict', '--no-check-lock'],
+                [$composerBinary, ...ComposerProcessAdapter::validateArguments(checkLock: false)],
                 $context->workingDirectory,
             ));
         } catch (Throwable $exception) {
@@ -177,6 +178,7 @@ final class PreflightStep implements StepInterface
                 'php' => $actualPhpVersion,
                 'composer' => $version,
                 'checkedExtensions' => $requiredExtensions,
+                'composerValidate' => $this->processData($validation),
             ],
         );
     }

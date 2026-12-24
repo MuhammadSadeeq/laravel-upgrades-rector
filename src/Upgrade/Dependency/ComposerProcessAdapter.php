@@ -80,10 +80,30 @@ final class ComposerProcessAdapter
         return [$this->run($arguments, $workingDirectory)];
     }
 
+    /**
+     * The `composer validate` arguments shared by every upgrade check.
+     *
+     * Applications are rarely publishable packages, so publish-only errors and
+     * warnings must not block them. Schema errors still fail, and so does a
+     * stale lock file when the lock is checked.
+     *
+     * @return list<string>
+     */
+    public static function validateArguments(bool $checkLock): array
+    {
+        $arguments = ['validate', '--no-check-publish'];
+
+        if (! $checkLock) {
+            $arguments[] = '--no-check-lock';
+        }
+
+        return $arguments;
+    }
+
     public function validate(string $workingDirectory, ?string $composerBinary = null): ProcessResult
     {
         return $this->run(
-            [$this->binaryResolver->composerBinary($composerBinary), 'validate', '--strict', '--no-check-lock'],
+            [$this->binaryResolver->composerBinary($composerBinary), ...self::validateArguments(checkLock: false)],
             $workingDirectory,
         );
     }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step;
 
 use JsonException;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\ComposerProcessAdapter;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\BinaryResolver;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRequest;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessResult;
@@ -72,7 +73,7 @@ final class VerifyStep implements StepInterface
             $collector,
             $checks,
             'composer-validate',
-            [$composer, 'validate', '--strict'],
+            [$composer, ...ComposerProcessAdapter::validateArguments(checkLock: true)],
             'composer.json',
         );
 

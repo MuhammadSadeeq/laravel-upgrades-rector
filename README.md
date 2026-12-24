@@ -110,7 +110,7 @@ Laravel boot/routes/config cache, and `php artisan test` (unless disabled).
 Run the same checks explicitly after reviewing the diff when appropriate:
 
 ```bash
-composer validate --strict
+composer validate --no-check-publish
 php artisan test
 ```
 
