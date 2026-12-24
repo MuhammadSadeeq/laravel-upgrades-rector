@@ -1,0 +1,25 @@
+# Keep development files out of Composer dist archives. Every pattern starts
+# with "/": the skeletons under resources/ ship files with the same names.
+
+/.github                            export-ignore
+/.gitattributes                     export-ignore
+/.gitignore                         export-ignore
+/.phpactor.json                     export-ignore
+/CONTRIBUTING.md                    export-ignore
+/docs                               export-ignore
+/phpstan.neon                       export-ignore
+/phpunit.xml                        export-ignore
+/pint.json                          export-ignore
+/tests                              export-ignore
+
+# Maintainer-only scripts and the guide snapshots they compare against.
+/bin/build-compat-matrix            export-ignore
+/bin/build-skeletons                export-ignore
+/bin/check-guide-drift              export-ignore
+/bin/check-release                  export-ignore
+/bin/check-support-policy           export-ignore
+/bin/dev                            export-ignore
+/bin/e2e                            export-ignore
+/bin/e2e-chain                      export-ignore
+/bin/validate-compat-matrix-artifact export-ignore
+/resources/guides                   export-ignore
