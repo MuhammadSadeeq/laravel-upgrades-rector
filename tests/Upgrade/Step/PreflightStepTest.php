@@ -41,7 +41,7 @@ final class PreflightStepTest extends TestCase
         }
     }
 
-    public function test_a_plan_artifact_does_not_dirty_a_project_nested_in_its_repository(): void
+    public function test_own_artifacts_do_not_dirty_a_project_nested_in_its_repository(): void
     {
         foreach ([
             ['init', '--quiet'],
@@ -56,6 +56,7 @@ final class PreflightStepTest extends TestCase
 
         mkdir($this->repository.'/apps/web/.laravel-upgrade');
         file_put_contents($this->repository.'/apps/web/.laravel-upgrade/plan.json', '{}');
+        file_put_contents($this->repository.'/apps/web/UPGRADE-REPORT.md', '# Laravel Upgrade Report');
 
         $result = $this->preflight(['git' => true, 'sqliteConfigured' => false]);
 

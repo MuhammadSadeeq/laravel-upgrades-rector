@@ -392,6 +392,8 @@ final class PreflightStep implements StepInterface
      * .laravel-upgrade/, so a plan run leaves that directory untracked. Counting
      * it as a dirty tree would make `plan` followed by `to` — the documented
      * flow — fail preflight. The commit step already excludes the same path.
+     * A failed preflight also leaves UPGRADE-REPORT.md behind, which must not
+     * block the retry.
      *
      * @return list<string>
      */
@@ -427,7 +429,7 @@ final class PreflightStep implements StepInterface
 
             // Porcelain paths are relative to the repository root, and the
             // project may sit below it.
-            if (preg_match('#(^|/)\.laravel-upgrade(/|$)#', $path) === 1) {
+            if (preg_match('#(^|/)(\.laravel-upgrade(/|$)|UPGRADE-REPORT\.md$)#', $path) === 1) {
                 continue;
             }
 

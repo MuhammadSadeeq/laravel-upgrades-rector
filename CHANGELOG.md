@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Advisories no longer report PHP syntax as unsupported when `composer.json`
   also allows older PHP versions.
+- An upgrade that failed its first checks can be continued. The report it wrote no
+  longer counts as an uncommitted change.
 - Deprecation notices of newer PHP versions are no longer mistaken for the
   version of Composer or SQLite, or for git output.
 
