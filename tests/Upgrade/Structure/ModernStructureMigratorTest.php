@@ -716,6 +716,10 @@ PHP
             self::markTestSkipped('Laravel 11 vendor tree is unavailable.');
         }
 
+        if (PHP_VERSION_ID >= 80600) {
+            self::markTestSkipped('Laravel 11 does not run on PHP 8.6.');
+        }
+
         $kernelPath = $this->directory.'/app/Http/Kernel.php';
         $kernel = file_get_contents($kernelPath);
         self::assertIsString($kernel);

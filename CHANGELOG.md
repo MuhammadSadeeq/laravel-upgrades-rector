@@ -9,7 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- PHP 8.6 is tested. PHP 8.1 through 8.6 are supported.
+- PHP 8.6 is supported and tested for upgrades to Laravel 13.
+- Upgrades to Laravel 11 and 12 stop before changing anything on PHP 8.6, because
+  those Laravel versions do not work on it.
 
 ### Fixed
 

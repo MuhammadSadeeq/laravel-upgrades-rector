@@ -3,10 +3,12 @@
     "php": {
         "11": {
             "minimum": "8.2.0",
+            "unsupportedFrom": "8.6.0",
             "requiredExtensions": ["ctype", "curl", "dom", "fileinfo", "filter", "hash", "mbstring", "openssl", "pcre", "pdo", "session", "tokenizer", "xml"]
         },
         "12": {
             "minimum": "8.2.0",
+            "unsupportedFrom": "8.6.0",
             "requiredExtensions": ["ctype", "curl", "dom", "fileinfo", "filter", "hash", "mbstring", "openssl", "pcre", "pdo", "session", "tokenizer", "xml"]
         },
         "13": {

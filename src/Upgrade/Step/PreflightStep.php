@@ -79,6 +79,26 @@ final class PreflightStep implements StepInterface
             );
         }
 
+        $unsupportedFrom = $compatibility['unsupportedFrom'] ?? null;
+        $unsupportedPhpVersionId = is_string($unsupportedFrom) ? $this->versionId($unsupportedFrom) : null;
+
+        if ($unsupportedPhpVersionId !== null && $actualPhpVersionId >= $unsupportedPhpVersionId) {
+            return $this->failure(
+                'php',
+                sprintf(
+                    'Laravel %d does not work on PHP %s or newer; PHP %s is running. Run this upgrade with an older PHP version, then switch once the application is on a Laravel version that supports it.',
+                    $targetMajor,
+                    preg_replace('/\.0$/', '', $unsupportedFrom),
+                    $actualPhpVersion,
+                ),
+                [
+                    'targetMajor' => $targetMajor,
+                    'unsupportedFrom' => $unsupportedFrom,
+                    'actual' => $actualPhpVersion,
+                ],
+            );
+        }
+
         $requiredExtensions = $this->requiredExtensions($compatibility, $context);
         $missingExtensions = array_values(array_filter(
             $requiredExtensions,

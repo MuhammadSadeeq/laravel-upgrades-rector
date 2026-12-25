@@ -86,6 +86,35 @@ final class PreflightStepTest extends TestCase
         self::assertSame('2.10.2', $result->data['composer'] ?? null);
     }
 
+    /** @return iterable<string, array{int, int, bool}> */
+    public static function phpVersions(): iterable
+    {
+        yield 'Laravel 11 on PHP 8.5' => [80514, 11, true];
+        yield 'Laravel 11 on PHP 8.6' => [80601, 11, false];
+        yield 'Laravel 12 on PHP 8.5' => [80514, 12, true];
+        yield 'Laravel 12 on PHP 8.6' => [80601, 12, false];
+        yield 'Laravel 13 on PHP 8.6' => [80601, 13, true];
+    }
+
+    #[DataProvider('phpVersions')]
+    public function test_a_php_version_that_breaks_the_target_laravel_version_is_rejected(int $phpVersionId, int $target, bool $passes): void
+    {
+        $step = new PreflightStep(new SymfonyProcessRunner, phpVersionId: $phpVersionId, curlVersion: '8.0.0');
+        $result = $step->execute(new UpgradeContext(
+            $this->repository.'/apps/web',
+            new UpgradePlan($target - 1, $target),
+            'preflight',
+            ['sqliteConfigured' => false],
+        ));
+
+        self::assertSame($passes, $result->isSuccessful(), $result->message);
+
+        if (! $passes) {
+            self::assertSame('php', $result->data['check'] ?? null);
+            self::assertStringContainsString("Laravel {$target} does not work on PHP 8.6", $result->message);
+        }
+    }
+
     /** @return iterable<string, array{string, bool}> */
     public static function environments(): iterable
     {
