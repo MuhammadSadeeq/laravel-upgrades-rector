@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Rector 2.8 or newer is required. Its own rule documentation classes replace the
+  abandoned `symplify/rule-doc-generator-contracts` package.
+
 ## [1.2.0] — 2026-12-25
 
 ### Added

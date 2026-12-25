@@ -15,8 +15,8 @@ use PhpParser\Node\Scalar\String_;
 use PhpParser\Node\Stmt\Use_;
 use PhpParser\NodeTraverser;
 use Rector\Rector\AbstractRector;
-use Symplify\RuleDocGenerator\ValueObject\CodeSample\CodeSample;
-use Symplify\RuleDocGenerator\ValueObject\RuleDefinition;
+use Rector\RuleDoc\CodeSample\CodeSample;
+use Rector\RuleDoc\RuleDefinition;
 
 /**
  * Laravel 11 removed the Doctrine DBAL dependency from the schema layer.
