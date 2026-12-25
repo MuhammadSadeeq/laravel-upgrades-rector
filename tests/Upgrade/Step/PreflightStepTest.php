@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace MuhammadSadeeq\LaravelUpgradesRector\Tests\Upgrade\Step;
 
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradePlan;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRequest;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessResult;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRunner;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\SymfonyProcessRunner;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\PreflightStep;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\StepResult;
@@ -57,6 +60,30 @@ final class PreflightStepTest extends TestCase
         $result = $this->preflight(['git' => true, 'sqliteConfigured' => false]);
 
         self::assertTrue($result->isSuccessful(), $result->message.' '.json_encode($result->data));
+    }
+
+    public function test_deprecation_notices_do_not_hide_tool_versions(): void
+    {
+        $notice = "Deprecated: Function example() is deprecated since 8.6 in /opt/tools/1.0.4/example.php on line 5\n";
+        $runner = new class($notice) implements ProcessRunner
+        {
+            public function __construct(private readonly string $notice) {}
+
+            public function run(ProcessRequest $request): ProcessResult
+            {
+                return match (true) {
+                    in_array('--version', $request->arguments, true) => new ProcessResult($request->arguments, 0, $this->notice.'Composer version 2.10.2 2026-07-01 11:24:45'),
+                    in_array('-r', $request->arguments, true) => new ProcessResult($request->arguments, 0, '3.51.0', $this->notice),
+                    default => new ProcessResult($request->arguments, 0),
+                };
+            }
+        };
+        $project = $this->repository.'/apps/web';
+        $plan = new UpgradePlan(10, 11);
+        $result = (new PreflightStep($runner))->execute(new UpgradeContext($project, $plan, 'run', ['sqliteConfigured' => true], 10, 11));
+
+        self::assertTrue($result->isSuccessful(), $result->message);
+        self::assertSame('2.10.2', $result->data['composer'] ?? null);
     }
 
     /** @return iterable<string, array{string, bool}> */

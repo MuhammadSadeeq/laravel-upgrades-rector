@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- PHP 8.6 is tested. PHP 8.1 through 8.6 are supported.
+
+### Fixed
+
+- Advisories no longer report PHP syntax as unsupported when `composer.json`
+  also allows older PHP versions.
+- Deprecation notices of newer PHP versions are no longer mistaken for the
+  version of Composer or SQLite, or for git output.
+
 ## [1.1.0] — 2026-12-25
 
 The package now runs the complete upgrade instead of only providing Rector

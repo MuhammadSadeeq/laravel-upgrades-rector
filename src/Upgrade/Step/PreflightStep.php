@@ -114,7 +114,7 @@ final class PreflightStep implements StepInterface
             );
         }
 
-        $version = $this->parseVersion($composerVersion->combinedOutput());
+        $version = $this->composerVersion($composerVersion->combinedOutput());
 
         if ($version === null || version_compare($version, '2.2.0', '<')) {
             return $this->failure(
@@ -327,6 +327,8 @@ final class PreflightStep implements StepInterface
             $result = $this->processRunner->run(new ProcessRequest(
                 [
                     $this->binaryResolver()->phpBinary(),
+                    '-d',
+                    'display_errors=stderr',
                     '-r',
                     'echo (new PDO("sqlite::memory:"))->query("select sqlite_version()")->fetchColumn();',
                 ],
@@ -336,7 +338,7 @@ final class PreflightStep implements StepInterface
             return null;
         }
 
-        return $result->isSuccessful() ? $this->parseVersion($result->combinedOutput()) : null;
+        return $result->isSuccessful() ? $this->parseVersion($result->output) : null;
     }
 
     private function dirtyGitFailure(UpgradeContext $context): ?StepResult
@@ -354,7 +356,7 @@ final class PreflightStep implements StepInterface
             return $this->failure('git', 'Could not inspect git status.', $this->processData($result));
         }
 
-        $entries = $this->userVisibleStatusEntries($result->combinedOutput());
+        $entries = $this->userVisibleStatusEntries($result->output);
 
         if ($entries !== []) {
             return $this->failure('git', 'The working tree is not clean.', $this->processData($result));
@@ -439,6 +441,16 @@ final class PreflightStep implements StepInterface
     private function versionString(int $versionId): string
     {
         return sprintf('%d.%d.%d', intdiv($versionId, 10000), intdiv($versionId % 10000, 100), $versionId % 100);
+    }
+
+    /** PHP may print deprecation notices, which contain other versions, first. */
+    private function composerVersion(string $output): ?string
+    {
+        if (preg_match('/^Composer (?:version )?v?(\d+\.\d+(?:\.\d+)?)/mi', $output, $matches) === 1) {
+            return $matches[1];
+        }
+
+        return $this->parseVersion($output);
     }
 
     private function parseVersion(string $output): ?string
