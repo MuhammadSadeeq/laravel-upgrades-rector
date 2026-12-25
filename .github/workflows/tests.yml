@@ -35,6 +35,14 @@ jobs:
           extensions: dom, curl, libxml, mbstring, zip
           coverage: none
 
+      - name: Cache Composer downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ github.job }}-default-${{ github.run_id }}
+          restore-keys: |
+            composer-${{ github.job }}-default-
+
       - name: Resolve production dependencies
         run: |
           runtime_manifest_backup="$RUNNER_TEMP/laravel-upgrades-rector-composer.json"
@@ -70,6 +78,14 @@ jobs:
           php-version: '8.4'
           extensions: dom, curl, libxml, mbstring, zip
           coverage: none
+
+      - name: Cache Composer downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ github.job }}-default-${{ github.run_id }}
+          restore-keys: |
+            composer-${{ github.job }}-default-
 
       - name: Validate composer.json
         run: composer validate --strict
@@ -125,6 +141,14 @@ jobs:
           php-version: ${{ matrix.php }}
           extensions: dom, curl, libxml, mbstring, zip
           coverage: none
+
+      - name: Cache Composer downloads
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/composer/files
+          key: composer-${{ github.job }}-${{ matrix.php }}-${{ github.run_id }}
+          restore-keys: |
+            composer-${{ github.job }}-${{ matrix.php }}-
 
       - name: Install dependencies
         run: composer update --${{ matrix.dependency-version }} --prefer-dist --no-interaction --no-progress

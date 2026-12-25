@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] — 2026-12-25
+
+### Changed
+
+- Rector 2.8 or newer is required. Its own rule documentation classes replace the
+  abandoned `symplify/rule-doc-generator-contracts` package.
+
 ## [1.2.0] — 2026-12-25
 
 ### Added
@@ -110,7 +117,8 @@ First public release, with Laravel 10 through 13 Rector sets, framework and
 contract migrations, configuration advisories, dependency rewrites, and
 Rector/PHPStan compatibility support.
 
-[Unreleased]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.3.0...HEAD
+[1.3.0]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.5...v1.1.0
 [1.0.5]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.4...v1.0.5
