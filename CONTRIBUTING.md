@@ -68,8 +68,9 @@ in `[Unreleased]` until a release is ready.
    section at the top.
 2. Run `composer validate --strict`, `composer test`, `composer analyse`,
    `composer format-test`, and `composer check-release`.
-3. Run the end-to-end harness for `10 11`, `11 12`, and `12 13` with
-   `php bin/e2e <from> <to>` and review the generated diffs.
+3. Run `composer check-guide-drift`, `php bin/e2e` for `10 11`, `10 11 modern`,
+   `11 12`, and `12 13`, and `php bin/e2e-chain`. The end-to-end, guide drift,
+   and compatibility matrix GitHub workflows can also be started manually.
 4. Review the working tree and ensure the release commit contains only the
    intended source, test, workflow, and changelog changes.
 5. Create an annotated tag (never a lightweight tag):
@@ -91,8 +92,7 @@ in `[Unreleased]` until a release is ready.
 3. **Create test fixtures** in `tests/Rector/Laravel{version}/YourRule/Fixture/`
 4. **Create test configuration** in `tests/Rector/Laravel{version}/YourRule/config/`
 5. **Create test class** in `tests/Rector/Laravel{version}/YourRule/YourRuleTest.php`
-6. **Add stubs** if your rule needs type resolution (in `stubs/`)
-7. **Update documentation** if needed
+6. **Update documentation** if needed
 
 #### Test Structure
 
@@ -146,7 +146,9 @@ final class MyNewRectorTest extends AbstractRectorTestCase
 If your rule needs interface or method detection, use the existing utilities in `src/Support/NodeAnalyzer/`:
 
 - **InterfaceImplementationChecker** - Check if a class implements an interface and whether it already has a method
-- **StaticCallExtractor** - Extract static call nodes from expressions
+- **BlueprintReceiverResolver** - Check whether a call receiver is a schema Blueprint
+- **ImportUsageChecker** - Check whether an import is still used in a file
+- **TodoNopFactory** - Create a TODO statement for generated code
 
 ### Static Analysis
 

@@ -1,124 +1,86 @@
 # Laravel Upgrades Rector
 
-Laravel upgrade tooling for Laravel 10 through 13. The package combines a
-journaled CLI orchestrator with Rector transforms, Composer dependency
-planning, Laravel skeleton/config synchronization, and PHPStan advisory
-checks. It helps with the mechanical parts of a major upgrade; application
-behaviour and package-specific migrations still need review.
+Upgrade a Laravel application from 10 to 11, 12, or 13 with one command.
 
-## Requirements and installation
+The tool updates your Composer constraints, applies code changes with
+[Rector](https://getrector.com), brings your config files up to date, reports
+what needs a human decision, and checks that the application still boots and
+passes its tests. Each stage is committed separately, and an interrupted
+upgrade can be resumed.
 
-- PHP `^8.1` (Laravel 13 also requires PHP 8.3).
-- Composer 2.2 or newer for the orchestrator.
-- Rector `^2.6` (installed by this package).
-- A Laravel 10, 11, or 12 project when targeting Laravel 11, 12, or 13.
+**[Read the full documentation](https://www.sadeeq.dev/docs/laravel-upgrades-rector/v1)**
 
-The package keeps a rolling window of the three newest adjacent upgrade paths;
-see the [full support and retirement policy](https://www.sadeeq.dev/docs/laravel-upgrades-rector/v1#support-window-and-retirement) for details.
+## Requirements
 
-Install it as a development dependency:
+- A Laravel 10, 11, or 12 application in a git repository
+- Composer 2.2 or newer
+- PHP 8.2 or newer to reach Laravel 11 or 12, and PHP 8.3 or newer for Laravel 13
+
+## Installation
 
 ```bash
 composer require --dev muhammadsadeeq/laravel-upgrades-rector
 ```
 
-## Safest quick start
+## Usage
 
-Start from a clean worktree, inspect a complete plan, then apply it:
+Start on a new branch with a clean working tree.
 
 ```bash
-git status --short                         # review until clean
-vendor/bin/laravel-upgrade plan 11         # preview; writes only .laravel-upgrade/plan.json
-vendor/bin/laravel-upgrade to 11           # apply the journaled upgrade
+# See what would happen. Only .laravel-upgrade/plan.json is written.
+vendor/bin/laravel-upgrade plan 13
+
+# Run the upgrade.
+vendor/bin/laravel-upgrade to 13
 ```
 
-The target may be `11`, `12`, or `13`. A multi-major request runs each
-one-major transition in order. The default `to` flow enables git safety and
-checkpoint commits; use `--no-git` when you want to commit the changes
-yourself. A clean worktree is required unless `--allow-dirty` is supplied.
+A jump across several versions runs one major version at a time, so 10 to 13
+goes through 11 and 12.
 
-If an apply run stops, fix the reported cause and resume its journal:
+If the upgrade stops, fix the reported problem and resume:
 
 ```bash
 vendor/bin/laravel-upgrade continue
-vendor/bin/laravel-upgrade report
 ```
 
-`continue` requires an incomplete `.laravel-upgrade/state.json`. `report`
-regenerates the root `UPGRADE-REPORT.md` from the canonical report. See the
-[full v1 documentation](https://www.sadeeq.dev/docs/laravel-upgrades-rector/v1)
-for the lifecycle, options, rule reference, and manual upgrade work.
+When it finishes, open `UPGRADE-REPORT.md`. It lists every change and the
+manual actions that remain.
 
-For unattended runs, opt into `to <major> --strict`. Strict mode requires the
-full required flow and successful application tests; a review-only finding
-pauses the journal until its current report token is explicitly acknowledged
-with `continue --acknowledge=<token>`. Generated TODOs and failed checks still
-require a fix.
+## What is automated
 
-## Useful alternatives
+| Automated | Left for you |
+| --- | --- |
+| Composer constraints and installation | Packages without known compatibility data |
+| Renamed or changed framework APIs, Carbon 3, new contract methods | The body of generated contract methods, marked with a `TODO` |
+| Config files and `.env.example`, keeping your values | `.env`, route files, and new framework migrations |
+| Syntax, class loading, boot, routes, config cache, and tests | Behaviour your test suite does not cover |
 
-Preview or run one transition step at a time with `skeleton`, `code`,
-`advise`, `post`, and `verify`. `deps <major> --dry-run` prints dependency
-decisions and Composer preview commands; `deps <major>` applies the manifest
-changes, validates them, and runs a Composer solver dry-run.
+Your existing application structure is kept by default. When moving from
+Laravel 10 to 11, add `--structure=modern` to adopt the slimmer structure.
 
-All engine commands accept `--working-dir`, `--composer`, `--no-install`,
-`--no-tests`/`--skip-tests`, `--no-pint`, `--structure=keep|modern`, and
-`--no-interaction`. `to` and `plan` additionally accept `--from-step`,
-repeatable/comma-separated `--skip-step`, `--constraint-policy=replace|widen`,
-`--slim-config`, `--annotate`, `--allow-dirty`, `--no-git`, and `--reset`.
-`--plan` and `--dry-run` are aliases where shown by `--help`.
-The full flow also accepts `--strict`; strict mode remains immutable when a
-journal is resumed.
+## Strict mode
 
-By default the tool processes existing `app`, `bootstrap`, `config`,
-`database`, `routes`, and `tests` directories. `structure=keep` preserves the
-existing application structure and synchronizes conservatively. The optional
-`structure=modern` migration is only supported for Laravel 10 → 11 and needs
-complete Laravel 10/11 skeleton snapshots; use `--slim-config` only when you
-also want identical Laravel 10 config files removed. Resolve any reported
-modern-structure conflicts before continuing.
+With `--strict`, the upgrade pauses whenever something needs a human decision
+and continues only after you fix or acknowledge it. Installation and tests
+cannot be skipped.
 
-## Direct Rector usage
+```bash
+vendor/bin/laravel-upgrade to 13 --strict
+vendor/bin/laravel-upgrade continue --acknowledge=<token>
+```
 
-The ready-to-use configs are available when the orchestrator is not needed:
+## Using only the Rector rules
 
 ```bash
 vendor/bin/rector process --dry-run \
   --config=vendor/muhammadsadeeq/laravel-upgrades-rector/config/laravel-13.php
-vendor/bin/rector process \
-  --config=vendor/muhammadsadeeq/laravel-upgrades-rector/config/laravel-13.php
 ```
 
-For a custom project config, opt into a set explicitly. Version upgrade sets
-do not include generic modernization; add `LaravelUpgradeSetList::MODERNIZE`
-only when that separate, opinionated cleanup is wanted.
+## Contributing
 
-```php
-use MuhammadSadeeq\LaravelUpgradesRector\Set\LaravelUpgradeSetList;
-use Rector\Config\RectorConfig;
+See [CONTRIBUTING.md](CONTRIBUTING.md). Changes are listed in the
+[changelog](CHANGELOG.md).
 
-return RectorConfig::configure()
-    ->withSets([LaravelUpgradeSetList::LARAVEL_13])
-    ->withPaths([__DIR__.'/app', __DIR__.'/bootstrap', __DIR__.'/config']);
-```
+## License
 
-## Verification
-
-The full flow verifies Composer, changed PHP syntax, changed class loading,
-Laravel boot/routes/config cache, and `php artisan test` (unless disabled).
-Run the same checks explicitly after reviewing the diff when appropriate:
-
-```bash
-composer validate --no-check-publish
-php artisan test
-```
-
-The `advise` step runs the package PHPStan upgrade config and project-level
-checks. Use `--annotate` only if you deliberately want its findings copied as
-idempotent TODO markers into PHP source files; the default is report-only.
-
-## Contributing and license
-
-Contributions are welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). This
-package is released under the [MIT License](LICENSE.md).
+Released under the [MIT License](LICENSE.md).
