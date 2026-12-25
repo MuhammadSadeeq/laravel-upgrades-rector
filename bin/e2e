@@ -359,7 +359,7 @@ function lintModernStructureFixture(string $directory): void
 /** @return array<string, mixed> */
 function captureModernRuntime(string $directory): array
 {
-    $routeOutput = run('php artisan route:list --json', $directory, $routeExit, 120);
+    $routeOutput = run('php -d display_errors=stderr artisan route:list --json', $directory, $routeExit, 120);
 
     if ($routeExit !== 0) {
         throw new RuntimeException(sprintf('modern route:list probe failed with exit %d: %s', $routeExit, trim($routeOutput)));
@@ -371,7 +371,7 @@ function captureModernRuntime(string $directory): array
         throw new RuntimeException('modern route:list probe did not return a JSON array.');
     }
 
-    $output = run('php modern-structure-probe.php', $directory, $exit, 120);
+    $output = run('php -d display_errors=stderr modern-structure-probe.php', $directory, $exit, 120);
 
     if ($exit !== 0) {
         throw new RuntimeException(sprintf('modern runtime probe failed with exit %d: %s', $exit, trim($output)));

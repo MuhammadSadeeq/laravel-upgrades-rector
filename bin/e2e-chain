@@ -691,7 +691,7 @@ function assertChainKernel(string $app): void
         throw new RuntimeException('The custom Kernel alias/middleware structure was not preserved.');
     }
 
-    $routes = chainRun('php artisan route:list --json', $app, $exit, 120);
+    $routes = chainRun('php -d display_errors=stderr artisan route:list --json', $app, $exit, 120);
 
     if ($exit !== 0) {
         throw new RuntimeException('route:list failed while checking the custom alias route.');
