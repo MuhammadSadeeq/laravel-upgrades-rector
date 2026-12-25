@@ -16,7 +16,7 @@ use Rector\Config\RectorConfig;
  *
  * Gated on the INSTALLED nesbot/carbon major, never on the Laravel version:
  * Laravel 11 accepts both Carbon 2.72+ and 3.x, so only the installed version
- * is a valid trigger (decision D5). When the installed version cannot be
+ * is a valid trigger. When the installed version cannot be
  * resolved (no vendor/composer/installed.json), no rules register — a run
  * against an unknown vendor state must not guess.
  */

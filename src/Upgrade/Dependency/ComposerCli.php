@@ -9,7 +9,7 @@ use Symfony\Component\Process\Process;
 /**
  * All composer.json mutations go through the Composer CLI so that
  * indentation, key order and trailing newlines are preserved by Composer's
- * own JsonManipulator (decision D1). This class never decodes/encodes
+ * own JsonManipulator. This class never decodes/encodes
  * composer.json for writing.
  */
 final class ComposerCli

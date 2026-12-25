@@ -14,20 +14,42 @@ final class DistArchiveTest extends TestCase
 {
     /**
      * Resources that are absent from the archive on purpose: maintainer guide
-     * snapshots, and repository-only files that the .gitattributes vendored
-     * with each skeleton already exports without.
+     * snapshots, and files of the laravel/laravel repository that are never
+     * copied to applications.
      */
-    private const OMITTED_RESOURCES = '~^resources/(guides/|skeletons/\d+/(\.github/|CHANGELOG\.md$|\.styleci\.yml$))~';
+    private const OMITTED_RESOURCES = '~^resources/(guides/|skeletons/\d+/(\.github/|\.npmrc$|AGENTS\.md$|CHANGELOG\.md$|CLAUDE\.md$|\.styleci\.yml$))~';
 
     public function test_every_runtime_file_is_exported(): void
     {
         $omitted = array_filter(
             $this->omittedFiles(),
-            static fn (string $file): bool => preg_match('~^(src|config|resources)/|^(composer\.json|bin/laravel-upgrade)$~', $file) === 1
+            static fn (string $file): bool => preg_match('~^(config|resources)/|^(composer\.json|bin/laravel-upgrade)$~', $file) === 1
                 && preg_match(self::OMITTED_RESOURCES, $file) !== 1,
         );
 
         self::assertSame([], array_values($omitted));
+    }
+
+    public function test_exported_code_does_not_use_omitted_classes(): void
+    {
+        $root = dirname(__DIR__, 3);
+        $omitted = array_filter(
+            $this->omittedFiles(),
+            static fn (string $file): bool => preg_match('~^src/.+\.php$~', $file) === 1,
+        );
+        self::assertNotEmpty($omitted);
+
+        $pattern = '~\b('.implode('|', array_map(static fn (string $file): string => basename($file, '.php'), $omitted)).')\b~';
+        $exported = array_diff(
+            array_filter(explode("\0", $this->git($root, ['ls-files', '-z', 'src', 'config', 'resources/contracts', 'resources/phpstan', 'bin/laravel-upgrade']))),
+            $omitted,
+        );
+        $violations = array_filter(
+            $exported,
+            static fn (string $file): bool => is_file($root.'/'.$file) && preg_match($pattern, (string) file_get_contents($root.'/'.$file)) === 1,
+        );
+
+        self::assertSame([], array_values($violations));
     }
 
     public function test_development_files_are_not_exported(): void

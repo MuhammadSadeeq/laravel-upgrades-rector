@@ -36,14 +36,11 @@ final class CodeStyleGatesTest extends TestCase
                 $lineNo = $index + 1;
 
                 if (str_contains($line, 'ORIGINAL_NODE') && str_contains($line, 'null')) {
-                    // The only allowed mention is the explanatory docblock in CommentInserter.
-                    if (! str_contains($relative, 'CommentInserter.php')) {
-                        $violations[] = sprintf(
-                            '%s:%d ORIGINAL_NODE must never be nulled (causes reprint churn).',
-                            $relative,
-                            $lineNo
-                        );
-                    }
+                    $violations[] = sprintf(
+                        '%s:%d ORIGINAL_NODE must never be nulled (causes reprint churn).',
+                        $relative,
+                        $lineNo
+                    );
                 }
 
                 foreach ($this->backslashNameLiterals($line) as $literal) {
@@ -71,7 +68,7 @@ final class CodeStyleGatesTest extends TestCase
     public function test_shipped_code_does_not_reference_internal_planning_documents(): void
     {
         $violations = [];
-        $pattern = '/\bP[0-7]-[0-9]{2}\b|\b[Pp]hase [0-7]\b|UPGRADE-PLATFORM-PLAN|plan-progress|\bAppendix [A-G]\b|\(plan /';
+        $pattern = '/\bP[0-7]-[0-9]{2}\b|\b[Pp]hase [0-7]\b|UPGRADE-PLATFORM-PLAN|plan-progress|\bAppendix [A-G]\b|\bdecision D[0-9]+\b|\(plan /';
 
         $paths = [];
 

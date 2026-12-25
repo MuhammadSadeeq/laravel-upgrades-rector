@@ -10,7 +10,7 @@ namespace MuhammadSadeeq\LaravelUpgradesRector\Rector\Shared;
  * The `definition` is the exact method text (signature + body) that the real
  * framework's interface expects — every shipped definition was checked
  * against laravel/framework sources, so the data file is the single point of
- * truth for new Laravel versions (decision D4).
+ * truth for new Laravel versions.
  */
 final class ContractMethodSpec
 {

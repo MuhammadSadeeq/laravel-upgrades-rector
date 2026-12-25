@@ -30,7 +30,7 @@ use Symplify\RuleDocGenerator\ValueObject\RuleDefinition;
  *
  * Overrides of these methods must accept at least the same parameters. This
  * rule only APPENDS the missing named parameters; it never renames or removes
- * existing ones (decision D7). If an override already declares a parameter in
+ * existing ones. If an override already declares a parameter in
  * the target position under a different name, it is left untouched and gets a
  * plain TODO explaining why no automatic rewrite was safe.
  */

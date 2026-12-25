@@ -8,7 +8,7 @@ use MuhammadSadeeq\LaravelUpgradesRector\Support\Compat\CompatFileNotFoundExcept
 
 /**
  * Reads manifest files. Decoding is only ever used for *reading* — all
- * writes go through ComposerCli (decision D1).
+ * writes go through ComposerCli.
  */
 final class ManifestReader
 {

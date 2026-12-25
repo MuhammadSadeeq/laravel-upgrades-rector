@@ -25,7 +25,7 @@ use Symplify\RuleDocGenerator\ValueObject\RuleDefinition;
  * Appends contract methods that a Laravel major added to framework
  * interfaces, configured through resources/contracts/laravel-<major>.php.
  *
- * Guarantees (decision D4 + D7):
+ * Guarantees:
  * - signatures are emitted verbatim from the verified data file — parameter
  *   types match the interface exactly, so the generated code loads;
  * - existing methods are never rewritten: only missing methods are appended;

@@ -21,7 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The Laravel 13 skeleton follows `laravel/laravel` v13.11.0.
-- Composer dist archives no longer contain tests and maintainer tooling.
+- Composer dist archives no longer contain tests, maintainer tooling, or files of
+  the `laravel/laravel` repository itself.
 - Composer operations may run for 30 minutes instead of 5.
 
 ### Fixed
