@@ -80,7 +80,7 @@ final class PreflightStepTest extends TestCase
         };
         $project = $this->repository.'/apps/web';
         $plan = new UpgradePlan(10, 11);
-        $result = (new PreflightStep($runner))->execute(new UpgradeContext($project, $plan, 'run', ['sqliteConfigured' => true], 10, 11));
+        $result = (new PreflightStep($runner, phpVersionId: 80400))->execute(new UpgradeContext($project, $plan, 'run', ['sqliteConfigured' => true], 10, 11));
 
         self::assertTrue($result->isSuccessful(), $result->message);
         self::assertSame('2.10.2', $result->data['composer'] ?? null);
@@ -138,7 +138,7 @@ final class PreflightStepTest extends TestCase
     /** @param array<string, mixed> $options */
     private function preflight(array $options): StepResult
     {
-        return (new PreflightStep(new SymfonyProcessRunner, curlVersion: '8.0.0'))->execute(new UpgradeContext(
+        return (new PreflightStep(new SymfonyProcessRunner, phpVersionId: 80400, curlVersion: '8.0.0'))->execute(new UpgradeContext(
             $this->repository.'/apps/web',
             new UpgradePlan(10, 11),
             'preflight',
