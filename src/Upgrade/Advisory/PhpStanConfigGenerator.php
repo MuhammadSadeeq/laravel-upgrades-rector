@@ -18,9 +18,16 @@ use RuntimeException;
  */
 final class PhpStanConfigGenerator
 {
+    /** The newest PHP version that every supported PHPStan release accepts. */
+    private const MAX_PHP_VERSION_ID = 80599;
+
+    /** The newest PHP version accepted since PHPStan 2.3. */
+    private const MAX_PHP_VERSION_ID_SINCE_2_3 = 80699;
+
     public function __construct(
         private readonly string $packageRoot = __DIR__.'/../../..',
         ?SupportPolicy $supportPolicy = null,
+        private readonly int $phpVersionId = PHP_VERSION_ID,
     ) {
         $this->supportPolicy = $supportPolicy ?? SupportPolicy::default();
     }
@@ -117,6 +124,7 @@ services:
         arguments:
             pretty: false
 NEON);
+        $phpVersion = $this->phpVersion($workingDirectory);
         $contents = <<<NEON
 includes:
 {$includeLines}
@@ -131,6 +139,7 @@ parametersSchema:
     })
 
 parameters:
+    phpVersion: {$phpVersion}
     laravelUpgrade:
         databaseDrivers: {$drivers}
         queueDefault: {$queue}
@@ -148,6 +157,49 @@ NEON;
         }
 
         return $path;
+    }
+
+    /**
+     * The project runs on the current PHP version. Without this setting,
+     * PHPStan derives an older one from composer.json and reports newer syntax
+     * as an error. It also refuses versions that it does not know yet.
+     */
+    private function phpVersion(string $workingDirectory): int
+    {
+        $phpStan = $this->installedPhpStanVersion($workingDirectory);
+        $maximum = $phpStan !== null && version_compare($phpStan, '2.3.0', '>=')
+            ? self::MAX_PHP_VERSION_ID_SINCE_2_3
+            : self::MAX_PHP_VERSION_ID;
+
+        return min($this->phpVersionId, $maximum);
+    }
+
+    private function installedPhpStanVersion(string $workingDirectory): ?string
+    {
+        $path = $workingDirectory.'/vendor/composer/installed.json';
+
+        if (! is_file($path)) {
+            return null;
+        }
+
+        $installed = json_decode((string) file_get_contents($path), true);
+        $packages = is_array($installed) ? ($installed['packages'] ?? null) : null;
+
+        if (! is_array($packages)) {
+            return null;
+        }
+
+        foreach ($packages as $package) {
+            if (! is_array($package) || ($package['name'] ?? null) !== 'phpstan/phpstan') {
+                continue;
+            }
+
+            $version = $package['version'] ?? null;
+
+            return is_string($version) ? ltrim($version, 'v') : null;
+        }
+
+        return null;
     }
 
     private function neonString(string $value): string

@@ -14,7 +14,7 @@ upgrade can be resumed.
 
 - A Laravel 10, 11, or 12 application in a git repository
 - Composer 2.2 or newer
-- PHP 8.2 or newer to reach Laravel 11 or 12, and PHP 8.3 or newer for Laravel 13
+- PHP 8.2 to 8.5 to reach Laravel 11 or 12, and PHP 8.3 to 8.6 for Laravel 13
 
 ## Installation
 

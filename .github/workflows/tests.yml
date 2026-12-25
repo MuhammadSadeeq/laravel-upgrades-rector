@@ -95,8 +95,8 @@ jobs:
       - name: Execute full test suite
         run: composer test
 
-  # The two ends of the supported range: oldest PHP with the lowest allowed
-  # dependencies, and newest PHP with the highest.
+  # The ends of the supported range: oldest PHP with the lowest allowed
+  # dependencies, and the newest PHP versions with the highest.
   boundaries:
     runs-on: ubuntu-latest
 
@@ -107,6 +107,8 @@ jobs:
           - php: '8.2'
             dependency-version: prefer-lowest
           - php: '8.5'
+            dependency-version: prefer-stable
+          - php: '8.6'
             dependency-version: prefer-stable
 
     name: PHP ${{ matrix.php }} - ${{ matrix.dependency-version }}

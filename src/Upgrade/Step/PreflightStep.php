@@ -79,6 +79,26 @@ final class PreflightStep implements StepInterface
             );
         }
 
+        $unsupportedFrom = $compatibility['unsupportedFrom'] ?? null;
+        $unsupportedPhpVersionId = is_string($unsupportedFrom) ? $this->versionId($unsupportedFrom) : null;
+
+        if ($unsupportedPhpVersionId !== null && $actualPhpVersionId >= $unsupportedPhpVersionId) {
+            return $this->failure(
+                'php',
+                sprintf(
+                    'Laravel %d does not work on PHP %s or newer; PHP %s is running. Run this upgrade with an older PHP version, then switch once the application is on a Laravel version that supports it.',
+                    $targetMajor,
+                    preg_replace('/\.0$/', '', $unsupportedFrom),
+                    $actualPhpVersion,
+                ),
+                [
+                    'targetMajor' => $targetMajor,
+                    'unsupportedFrom' => $unsupportedFrom,
+                    'actual' => $actualPhpVersion,
+                ],
+            );
+        }
+
         $requiredExtensions = $this->requiredExtensions($compatibility, $context);
         $missingExtensions = array_values(array_filter(
             $requiredExtensions,
@@ -114,7 +134,7 @@ final class PreflightStep implements StepInterface
             );
         }
 
-        $version = $this->parseVersion($composerVersion->combinedOutput());
+        $version = $this->composerVersion($composerVersion->combinedOutput());
 
         if ($version === null || version_compare($version, '2.2.0', '<')) {
             return $this->failure(
@@ -327,6 +347,8 @@ final class PreflightStep implements StepInterface
             $result = $this->processRunner->run(new ProcessRequest(
                 [
                     $this->binaryResolver()->phpBinary(),
+                    '-d',
+                    'display_errors=stderr',
                     '-r',
                     'echo (new PDO("sqlite::memory:"))->query("select sqlite_version()")->fetchColumn();',
                 ],
@@ -336,7 +358,7 @@ final class PreflightStep implements StepInterface
             return null;
         }
 
-        return $result->isSuccessful() ? $this->parseVersion($result->combinedOutput()) : null;
+        return $result->isSuccessful() ? $this->parseVersion($result->output) : null;
     }
 
     private function dirtyGitFailure(UpgradeContext $context): ?StepResult
@@ -354,7 +376,7 @@ final class PreflightStep implements StepInterface
             return $this->failure('git', 'Could not inspect git status.', $this->processData($result));
         }
 
-        $entries = $this->userVisibleStatusEntries($result->combinedOutput());
+        $entries = $this->userVisibleStatusEntries($result->output);
 
         if ($entries !== []) {
             return $this->failure('git', 'The working tree is not clean.', $this->processData($result));
@@ -370,6 +392,8 @@ final class PreflightStep implements StepInterface
      * .laravel-upgrade/, so a plan run leaves that directory untracked. Counting
      * it as a dirty tree would make `plan` followed by `to` — the documented
      * flow — fail preflight. The commit step already excludes the same path.
+     * A failed preflight also leaves UPGRADE-REPORT.md behind, which must not
+     * block the retry.
      *
      * @return list<string>
      */
@@ -405,7 +429,7 @@ final class PreflightStep implements StepInterface
 
             // Porcelain paths are relative to the repository root, and the
             // project may sit below it.
-            if (preg_match('#(^|/)\.laravel-upgrade(/|$)#', $path) === 1) {
+            if (preg_match('#(^|/)(\.laravel-upgrade(/|$)|UPGRADE-REPORT\.md$)#', $path) === 1) {
                 continue;
             }
 
@@ -439,6 +463,16 @@ final class PreflightStep implements StepInterface
     private function versionString(int $versionId): string
     {
         return sprintf('%d.%d.%d', intdiv($versionId, 10000), intdiv($versionId % 10000, 100), $versionId % 100);
+    }
+
+    /** PHP may print deprecation notices, which contain other versions, first. */
+    private function composerVersion(string $output): ?string
+    {
+        if (preg_match('/^Composer (?:version )?v?(\d+\.\d+(?:\.\d+)?)/mi', $output, $matches) === 1) {
+            return $matches[1];
+        }
+
+        return $this->parseVersion($output);
     }
 
     private function parseVersion(string $output): ?string

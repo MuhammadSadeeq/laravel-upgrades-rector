@@ -87,7 +87,9 @@ file simply yields no policy findings.
 - `resources/compat/php.json`: add a `"14"` entry under `php` with the
   target PHP floor and required extensions. `PreflightStep` also checks PHP,
   extensions, Composer 2.2+, strict Composer validation, SQLite, and the
-  existing Laravel 11 cURL floor.
+  existing Laravel 11 cURL floor. Set
+  `unsupportedFrom` on an entry when a newer PHP version breaks that Laravel
+  version, so preflight stops before changing the project.
 - `resources/compat/packages.json`: add verified target minimums for every
   relevant direct package, including PHP, framework or `illuminate/*`, Laravel
   ecosystem packages, PHPUnit/Pest, Pest’s Laravel plugin, Larastan, and

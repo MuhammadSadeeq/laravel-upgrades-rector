@@ -133,7 +133,7 @@ final class ComposerValidationIntegrationTest extends TestCase
 
     private function preflight(): StepResult
     {
-        return (new PreflightStep(new SymfonyProcessRunner, curlVersion: '8.0.0'))->execute($this->context());
+        return (new PreflightStep(new SymfonyProcessRunner, phpVersionId: 80400, curlVersion: '8.0.0'))->execute($this->context());
     }
 
     private function verify(): StepResult

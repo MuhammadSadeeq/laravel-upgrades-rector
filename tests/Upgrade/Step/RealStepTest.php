@@ -680,7 +680,7 @@ JSON);
 
     private function preflight(
         FakeProcessRunner $runner,
-        ?int $phpVersionId = null,
+        int $phpVersionId = 80400,
         ?string $curlVersion = '7.80.0',
     ): PreflightStep {
         return new PreflightStep(

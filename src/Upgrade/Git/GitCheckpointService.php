@@ -84,7 +84,7 @@ final class GitCheckpointService
             return $this->unavailable('The working directory is not a git repository.', $this->processData($rootResult));
         }
 
-        $repository = realpath(trim($rootResult->combinedOutput()));
+        $repository = realpath(trim($rootResult->output));
 
         if ($repository === false || ! $this->withinProject($project, $repository)) {
             return $this->unavailable('The project is not safely contained by its git repository.');
@@ -108,7 +108,7 @@ final class GitCheckpointService
         $this->baselineFile = $this->projectRoot.'/.laravel-upgrade/git-baseline.json';
         $storedBaseline = $this->loadBaseline($context);
         $this->baselinePaths = $storedBaseline['paths']
-            ?? array_fill_keys(array_keys($this->statusPaths($statusResult->combinedOutput())), true);
+            ?? array_fill_keys(array_keys($this->statusPaths($statusResult->output)), true);
         $this->pendingCodePaths = $storedBaseline['pending'] ?? [];
         $this->pendingSkeletonPaths = $storedBaseline['pendingSkeleton'] ?? [];
         $this->active = true;
@@ -413,7 +413,7 @@ final class GitCheckpointService
             return null;
         }
 
-        return $result->isSuccessful() ? $this->statusPaths($result->combinedOutput()) : null;
+        return $result->isSuccessful() ? $this->statusPaths($result->output) : null;
     }
 
     /** @return list<string> */

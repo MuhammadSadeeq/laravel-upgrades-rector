@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-25
+
+### Added
+
+- PHP 8.6 is supported and tested for upgrades to Laravel 13.
+- Upgrades to Laravel 11 and 12 stop before changing anything on PHP 8.6, because
+  those Laravel versions do not work on it.
+
+### Fixed
+
+- Advisories no longer report PHP syntax as unsupported when `composer.json`
+  also allows older PHP versions.
+- An upgrade that failed its first checks can be continued. The report it wrote no
+  longer counts as an uncommitted change.
+- Deprecation notices of newer PHP versions are no longer mistaken for the
+  version of Composer or SQLite, or for git output.
+
 ## [1.1.0] — 2026-12-25
 
 The package now runs the complete upgrade instead of only providing Rector
@@ -93,7 +110,8 @@ First public release, with Laravel 10 through 13 Rector sets, framework and
 contract migrations, configuration advisories, dependency rewrites, and
 Rector/PHPStan compatibility support.
 
-[Unreleased]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.5...v1.1.0
 [1.0.5]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.4...v1.0.5
 [1.0.4]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.3...v1.0.4
