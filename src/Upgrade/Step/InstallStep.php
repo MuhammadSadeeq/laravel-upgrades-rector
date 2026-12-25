@@ -6,6 +6,7 @@ namespace MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step;
 
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\ComposerProcessAdapter;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessResult;
+use Symfony\Component\Process\Exception\ProcessTimedOutException;
 use Throwable;
 
 /** Installs the planned dependency graph and refreshes Composer autoloading. */
@@ -39,7 +40,7 @@ final class InstallStep implements StepInterface
         try {
             $update = $this->composer->update($context->workingDirectory, $composerBinary);
         } catch (Throwable $exception) {
-            return $this->failure('Composer update failed: '.$exception->getMessage());
+            return $this->failure('Composer update failed: '.$exception->getMessage().$this->retryHint($exception));
         }
 
         $processes = [$this->processData($update)];
@@ -51,7 +52,10 @@ final class InstallStep implements StepInterface
         try {
             $autoload = $this->composer->dumpAutoload($context->workingDirectory, $composerBinary);
         } catch (Throwable $exception) {
-            return $this->failure('Composer dump-autoload failed: '.$exception->getMessage(), $processes);
+            return $this->failure(
+                'Composer dump-autoload failed: '.$exception->getMessage().$this->retryHint($exception),
+                $processes,
+            );
         }
 
         $processes[] = $this->processData($autoload);
@@ -64,6 +68,15 @@ final class InstallStep implements StepInterface
             message: 'Dependencies installed and autoload files regenerated.',
             data: ['processes' => $processes],
         );
+    }
+
+    private function retryHint(Throwable $exception): string
+    {
+        if (! $exception instanceof ProcessTimedOutException) {
+            return '';
+        }
+
+        return ' Dependencies may be partially installed; run `continue` to retry this step.';
     }
 
     private function composerBinary(UpgradeContext $context): ?string

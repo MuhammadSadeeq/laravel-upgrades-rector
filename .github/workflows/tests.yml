@@ -3,8 +3,19 @@ name: Tests
 on:
   push:
     branches: [main]
+    # Only root Markdown is skipped: resources/ holds Markdown the tests read.
+    paths-ignore: ['*.md', 'docs/**']
   pull_request:
     branches: [main]
+    paths-ignore: ['*.md', 'docs/**']
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
 
 jobs:
   php81-smoke:
@@ -13,7 +24,9 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -38,18 +51,18 @@ jobs:
           php bin/check-support-policy
           php bin/laravel-upgrade --help
 
-  # Full suite, including the rule and advisory suites that analyse real
-  # framework sources. Those per-version trees are installed from committed
-  # lock files whose transitive Symfony packages require the newest PHP, and
-  # their contents do not vary with the host PHP — so analysing them once is
-  # full coverage. Cross-version coverage lives in the `test` job below.
-  test-envs:
+  # Full suite plus every static gate, once. The per-version framework trees
+  # come from committed lock files, so their contents do not vary with the host
+  # PHP and analysing them once is full coverage.
+  full:
     runs-on: ubuntu-latest
-    name: PHP 8.4 - full suite (real framework environments)
+    name: PHP 8.4 - full suite and static checks
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -64,8 +77,14 @@ jobs:
       - name: Install dependencies
         run: composer update --prefer-dist --no-interaction --no-progress
 
+      - name: Check formatting
+        run: composer format-test
+
+      - name: Execute static analysis
+        run: composer analyse
+
       - name: Cache per-version framework environments
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: tests/env/laravel-*/vendor
           key: test-envs-${{ hashFiles('tests/env/laravel-*/composer.lock') }}
@@ -76,23 +95,27 @@ jobs:
       - name: Execute full test suite
         run: composer test
 
-      - name: Execute static analysis
-        run: composer analyse
-
-  test:
+  # The two ends of the supported range: oldest PHP with the lowest allowed
+  # dependencies, and newest PHP with the highest.
+  boundaries:
     runs-on: ubuntu-latest
 
     strategy:
       fail-fast: false
       matrix:
-        php: [8.2, 8.3, 8.4]
-        dependency-version: [prefer-lowest, prefer-stable]
+        include:
+          - php: '8.2'
+            dependency-version: prefer-lowest
+          - php: '8.5'
+            dependency-version: prefer-stable
 
     name: PHP ${{ matrix.php }} - ${{ matrix.dependency-version }}
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -101,17 +124,8 @@ jobs:
           extensions: dom, curl, libxml, mbstring, zip
           coverage: none
 
-      - name: Validate composer.json
-        run: composer validate --strict
-
       - name: Install dependencies
         run: composer update --${{ matrix.dependency-version }} --prefer-dist --no-interaction --no-progress
 
-      # The framework-environment suites run once, in the test-envs job.
-      # This matrix covers the environment-independent suite across every
-      # supported PHP version and both dependency resolutions.
       - name: Execute environment-independent tests
         run: composer test-independent
-
-      - name: Execute static analysis
-        run: composer analyse

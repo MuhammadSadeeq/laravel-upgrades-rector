@@ -77,9 +77,9 @@ abstract class SingleStepCommand extends Command
             return Command::FAILURE;
         }
 
-        $constraintPolicy = $this->stringOption($input, 'constraint-policy', 'replace');
+        $constraintPolicy = $this->constraintPolicyOption($input);
 
-        if (! in_array($constraintPolicy, ['replace', 'widen'], true)) {
+        if ($constraintPolicy !== null && ! in_array($constraintPolicy, ['replace', 'widen'], true)) {
             $style->error('Constraint policy must be either replace or widen.');
 
             return Command::FAILURE;
@@ -97,10 +97,14 @@ abstract class SingleStepCommand extends Command
             $style->warning($detected->warning);
         }
 
-        if ($detected->major === $targetMajor) {
-            $style->success(sprintf('Already on Laravel %d — nothing to do.', $targetMajor));
+        if ($detected->major === $targetMajor && ! $this->allowsSameMajor()) {
+            $style->error(sprintf(
+                'Already on Laravel %d; the %s command requires an adjacent upgrade transition.',
+                $targetMajor,
+                $this->commandName(),
+            ));
 
-            return Command::SUCCESS;
+            return Command::FAILURE;
         }
 
         if ($structure === 'modern' && ($detected->major !== 10 || $targetMajor !== 11)) {
@@ -109,7 +113,7 @@ abstract class SingleStepCommand extends Command
             return Command::FAILURE;
         }
 
-        if ($targetMajor !== $detected->major + 1) {
+        if ($detected->major !== $targetMajor && $targetMajor !== $detected->major + 1) {
             $style->error(sprintf(
                 'Engine commands run one major at a time; detected Laravel %d, requested Laravel %d.',
                 $detected->major,
@@ -148,6 +152,11 @@ abstract class SingleStepCommand extends Command
         return Command::SUCCESS;
     }
 
+    private function allowsSameMajor(): bool
+    {
+        return in_array($this->stepName(), ['advisories', 'verify'], true);
+    }
+
     protected function commandName(): string
     {
         return $this->stepName();
@@ -175,7 +184,7 @@ abstract class SingleStepCommand extends Command
             ->addOption('skip-tests', null, InputOption::VALUE_NONE, 'Compatibility alias for --no-tests')
             ->addOption('no-pint', null, InputOption::VALUE_NONE, 'Do not run Pint after Rector')
             ->addOption('annotate', null, InputOption::VALUE_NONE, 'Write advisory TODO comments when applying advisories')
-            ->addOption('constraint-policy', null, InputOption::VALUE_REQUIRED, 'Dependency constraint policy (replace or widen)', 'replace')
+            ->addOption('constraint-policy', null, InputOption::VALUE_REQUIRED, 'Dependency constraint policy (replace or widen; libraries default to widen)')
             ->addOption('structure', null, InputOption::VALUE_REQUIRED, 'Skeleton structure mode (keep or modern)', 'keep')
             ->addOption('slim-config', null, InputOption::VALUE_NONE, 'Remove only config files identical to the Laravel 10 skeleton in modern mode')
             ->addOption('no-install', null, InputOption::VALUE_NONE, 'Do not install dependencies')
@@ -207,7 +216,7 @@ abstract class SingleStepCommand extends Command
     }
 
     /** @return array<string, mixed> */
-    private function runOptions(InputInterface $input, bool $planMode, string $structure, string $constraintPolicy): array
+    private function runOptions(InputInterface $input, bool $planMode, string $structure, ?string $constraintPolicy): array
     {
         $composer = $input->getOption('composer');
         $composer = is_string($composer) && $composer !== '' ? $composer : null;
@@ -236,6 +245,13 @@ abstract class SingleStepCommand extends Command
         $value = $input->getOption($name);
 
         return is_string($value) && $value !== '' ? $value : $default;
+    }
+
+    private function constraintPolicyOption(InputInterface $input): ?string
+    {
+        $value = $input->getOption('constraint-policy');
+
+        return is_string($value) && trim($value) !== '' ? trim($value) : null;
     }
 
     private function renderResult(SymfonyStyle $style, StepResult $result, bool $planMode, int $targetMajor): void

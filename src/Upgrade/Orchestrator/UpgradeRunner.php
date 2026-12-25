@@ -30,7 +30,9 @@ final class UpgradeRunner
         private readonly ?UpgradeObserver $observer = null,
         private readonly ?GitCheckpointService $gitCheckpoint = null,
         private readonly ?UpgradeReportGenerator $reportGenerator = null,
+        ?StrictUpgradePolicy $strictPolicy = null,
     ) {
+        $this->strictPolicy = $strictPolicy ?? new StrictUpgradePolicy;
         $this->steps = [];
 
         foreach ($steps as $step) {
@@ -41,6 +43,8 @@ final class UpgradeRunner
             $this->steps[] = $step;
         }
     }
+
+    private readonly StrictUpgradePolicy $strictPolicy;
 
     /**
      * The paths recorded by completed steps, as journaled so far.
@@ -73,6 +77,14 @@ final class UpgradeRunner
     public function run(UpgradePlan $plan, array $options = []): UpgradeRunResult
     {
         $stepsByName = $this->validatedSteps();
+        $storedState = $this->stateStore->load();
+        $this->strictPolicy->validateStart(
+            $plan,
+            StateStore::mergeOptions(
+                StateStore::optionsFromState($storedState['options'] ?? null),
+                $options,
+            ),
+        );
         $state = $this->stateStore->start($plan, options: $options);
         $options = StateStore::mergeOptions(
             StateStore::optionsFromState($state['options'] ?? null),
@@ -175,7 +187,12 @@ final class UpgradeRunner
                         result: $reportFailure,
                     );
                     $results[] = $failedExecution;
-                    $this->stateStore->recordFailedStep($plan, $stepName, $reportFailure->message);
+                    $this->stateStore->recordFailedStep(
+                        $plan,
+                        $stepName,
+                        $reportFailure->message,
+                        $reportFailure->changedFiles,
+                    );
                     $this->notifyStepFailed($transition, $stepName, $context, $reportFailure);
 
                     return UpgradeRunResult::failed(
@@ -253,6 +270,33 @@ final class UpgradeRunner
                 $results[] = $execution;
 
                 if ($result->isFailed()) {
+                    // A dependency solver failure is special: the dependency
+                    // step intentionally leaves its proposal in composer.json
+                    // so the user can inspect/fix it and resume. Checkpoint
+                    // only this explicitly marked recovery path; arbitrary
+                    // failed steps must never be committed automatically.
+                    if ($this->shouldCheckpointFailedDependency($stepName, $result)) {
+                        $result = $this->checkpointFailedDependency($stepName, $context, $result);
+                        $execution = new StepExecutionResult(
+                            transition: $transition,
+                            fromMajor: $targetMajor - 1,
+                            toMajor: $targetMajor,
+                            step: $stepName,
+                            result: $result,
+                        );
+                        $results[array_key_last($results)] = $execution;
+                    } elseif ($this->shouldRememberFailedSkeleton($stepName, $result)) {
+                        $result = $this->rememberFailedSkeleton($context, $result);
+                        $execution = new StepExecutionResult(
+                            transition: $transition,
+                            fromMajor: $targetMajor - 1,
+                            toMajor: $targetMajor,
+                            step: $stepName,
+                            result: $result,
+                        );
+                        $results[array_key_last($results)] = $execution;
+                    }
+
                     $reportFailure = $this->reportFailure($context, $execution);
 
                     if ($reportFailure !== null) {
@@ -267,7 +311,12 @@ final class UpgradeRunner
                         $results[array_key_last($results)] = $execution;
                     }
 
-                    $this->stateStore->recordFailedStep($plan, $stepName, $result->message);
+                    $this->stateStore->recordFailedStep(
+                        $plan,
+                        $stepName,
+                        $result->message,
+                        $result->changedFiles,
+                    );
                     $this->notifyStepFailed($transition, $stepName, $context, $result);
 
                     return UpgradeRunResult::failed(
@@ -297,6 +346,7 @@ final class UpgradeRunner
                             : 'Git checkpoint failed: '.$checkpoint->message;
                         $result = StepResult::failed(
                             message: $checkpointMessage,
+                            changedFiles: $result->changedFiles,
                             data: $checkpoint === null ? ['check' => 'git-checkpoint'] : ['git' => $checkpoint->data],
                             exitCode: $checkpoint === null ? 1 : ($checkpoint->exitCode ?? 1),
                         );
@@ -323,7 +373,12 @@ final class UpgradeRunner
                             $results[array_key_last($results)] = $execution;
                         }
 
-                        $this->stateStore->recordFailedStep($plan, $stepName, $result->message);
+                        $this->stateStore->recordFailedStep(
+                            $plan,
+                            $stepName,
+                            $result->message,
+                            $result->changedFiles,
+                        );
                         $this->notifyStepFailed($transition, $stepName, $context, $result);
 
                         return UpgradeRunResult::failed(
@@ -349,27 +404,94 @@ final class UpgradeRunner
                     }
                 }
 
-                $reportFailure = $this->reportFailure($context, $execution);
+                $strictResult = $this->strictPolicy->review(
+                    $context,
+                    $stepName,
+                    $result,
+                    $this->strictPolicy->acknowledgementTokens($options['reviewAcknowledgements'] ?? []),
+                );
 
-                if ($reportFailure !== null) {
+                if ($strictResult !== null) {
+                    $result = $strictResult;
+
+                    $strictPolicyData = $result->data['strictPolicy'] ?? null;
+
+                    if ($result->isSuccessful()
+                        && is_array($strictPolicyData)
+                        && ($strictPolicyData['status'] ?? null) === 'acknowledged') {
+                        $consumedTokens = [];
+                        $acknowledged = $strictPolicyData['acknowledgedFindings'] ?? [];
+
+                        if (is_array($acknowledged)) {
+                            foreach ($acknowledged as $finding) {
+                                if (is_array($finding) && is_string($finding['token'] ?? null)) {
+                                    $consumedTokens[] = $finding['token'];
+                                }
+                            }
+                        }
+
+                        $options['reviewAcknowledgements'] = array_values(array_diff(
+                            $this->strictPolicy->acknowledgementTokens($options['reviewAcknowledgements'] ?? []),
+                            $consumedTokens,
+                        ));
+                    }
+
                     $execution = new StepExecutionResult(
                         transition: $transition,
                         fromMajor: $targetMajor - 1,
                         toMajor: $targetMajor,
                         step: $stepName,
-                        result: $reportFailure,
+                        result: $result,
                     );
                     $results[array_key_last($results)] = $execution;
-                    $this->stateStore->recordFailedStep($plan, $stepName, $reportFailure->message);
-                    $this->notifyStepFailed($transition, $stepName, $context, $reportFailure);
+                }
+
+                $reportFailure = $this->reportFailure($context, $execution);
+
+                if ($reportFailure !== null) {
+                    $result = $this->withReportFailure($result, $reportFailure);
+                    $execution = new StepExecutionResult(
+                        transition: $transition,
+                        fromMajor: $targetMajor - 1,
+                        toMajor: $targetMajor,
+                        step: $stepName,
+                        result: $result,
+                    );
+                    $results[array_key_last($results)] = $execution;
+                    $this->stateStore->recordFailedStep(
+                        $plan,
+                        $stepName,
+                        $result->message,
+                        $result->changedFiles,
+                    );
+                    $this->notifyStepFailed($transition, $stepName, $context, $result);
 
                     return UpgradeRunResult::failed(
                         failedStep: $stepName,
                         failedTransition: $transition,
-                        exitCode: $reportFailure->exitCode ?? 1,
+                        exitCode: $result->exitCode ?? 1,
                         stepResults: $results,
                         completedTransitions: $completedTransitions,
-                        failureMessage: $reportFailure->message,
+                        failureMessage: $result->message,
+                    );
+                }
+
+                if ($result->isFailed()) {
+                    $this->stateStore->recordFailedStep(
+                        $plan,
+                        $stepName,
+                        $result->message,
+                        $result->changedFiles,
+                    );
+                    $this->notifyStepFailed($transition, $stepName, $context, $result);
+
+                    return UpgradeRunResult::failed(
+                        failedStep: $stepName,
+                        failedTransition: $transition,
+                        exitCode: $result->exitCode ?? $this->defaultExitCode($stepName),
+                        stepResults: $results,
+                        completedTransitions: $completedTransitions,
+                        failureMessage: $result->message,
                     );
                 }
 
@@ -619,6 +741,137 @@ final class UpgradeRunner
     {
         $data = $result->data;
         $data['git'] = $checkpointData;
+
+        return new StepResult(
+            status: $result->status,
+            changedFiles: $result->changedFiles,
+            findingsCount: $result->findingsCount,
+            message: $result->message,
+            data: $data,
+            exitCode: $result->exitCode,
+        );
+    }
+
+    private function shouldCheckpointFailedDependency(string $step, StepResult $result): bool
+    {
+        return $this->gitCheckpoint !== null
+            && $step === 'dependencies'
+            && ($result->data['manifestMutated'] ?? false) === true
+            && ($result->data['solverFailure'] ?? false) === true;
+    }
+
+    private function shouldRememberFailedSkeleton(string $step, StepResult $result): bool
+    {
+        $sync = $result->data['sync'] ?? null;
+
+        return $this->gitCheckpoint !== null
+            && $step === 'skeleton'
+            && is_array($sync)
+            && is_array($sync['conflicts'] ?? null)
+            && $sync['conflicts'] !== [];
+    }
+
+    private function rememberFailedSkeleton(UpgradeContext $context, StepResult $result): StepResult
+    {
+        try {
+            $checkpoint = $this->gitCheckpoint?->rememberFailedSkeleton($context, $result);
+        } catch (Throwable $exception) {
+            $data = $result->data;
+            $data['gitRecovery'] = [
+                'status' => 'failed',
+                'message' => 'Git checkpoint preparation failed: '.$this->exceptionMessage($exception),
+            ];
+
+            return new StepResult(
+                status: $result->status,
+                changedFiles: $result->changedFiles,
+                findingsCount: $result->findingsCount,
+                message: $result->message,
+                data: $data,
+                exitCode: $result->exitCode,
+            );
+        }
+
+        if ($checkpoint === null || $checkpoint->isSkipped()) {
+            return $result;
+        }
+
+        $data = $result->data;
+
+        if ($checkpoint->isSuccessful()) {
+            $data['gitRecovery'] = [
+                'status' => 'success',
+                'message' => $checkpoint->message,
+                'data' => $checkpoint->data,
+            ];
+        } else {
+            $data['gitRecovery'] = [
+                'status' => $checkpoint->status,
+                'message' => $checkpoint->message,
+                'data' => $checkpoint->data,
+                'exitCode' => $checkpoint->exitCode,
+            ];
+        }
+
+        return new StepResult(
+            status: $result->status,
+            changedFiles: $result->changedFiles,
+            findingsCount: $result->findingsCount,
+            message: $result->message,
+            data: $data,
+            exitCode: $result->exitCode,
+        );
+    }
+
+    private function checkpointFailedDependency(
+        string $step,
+        UpgradeContext $context,
+        StepResult $result,
+    ): StepResult {
+        try {
+            $checkpoint = $this->gitCheckpoint?->afterStep($step, $context, $result);
+        } catch (Throwable $exception) {
+            $data = $result->data;
+            $data['gitRecovery'] = [
+                'status' => 'failed',
+                'message' => 'Git checkpoint failed: '.$this->exceptionMessage($exception),
+            ];
+
+            return new StepResult(
+                status: $result->status,
+                changedFiles: $result->changedFiles,
+                findingsCount: $result->findingsCount,
+                message: $result->message,
+                data: $data,
+                exitCode: $result->exitCode,
+            );
+        }
+
+        if ($checkpoint === null) {
+            return $result;
+        }
+
+        if ($checkpoint->isSkipped()) {
+            // A missing repository or explicit noGit is an intentional skip,
+            // not a failed recovery attempt. Preserve the original solver
+            // failure without adding misleading Git recovery data.
+            return $result;
+        }
+
+        $data = $result->data;
+
+        if ($checkpoint->isSuccessful()) {
+            $data['git'] = $checkpoint->data;
+        } else {
+            // Keep the solver's exit 3 and message authoritative. The report
+            // still records a checkpoint error so a user can retry safely.
+            $data['gitRecovery'] = [
+                'status' => $checkpoint->status,
+                'message' => $checkpoint->message,
+                'data' => $checkpoint->data,
+                'exitCode' => $checkpoint->exitCode,
+            ];
+        }
 
         return new StepResult(
             status: $result->status,

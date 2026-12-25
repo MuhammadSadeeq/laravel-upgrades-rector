@@ -55,8 +55,8 @@ final class RemoveSpatieOnceRector extends AbstractRector
 
             $alias = $use->getAlias()->name;
             $used = $this->importUsageChecker->isUsed(
-                $this->file->getNewStmts(),
-                $this->file->getOriginalFileContent(),
+                $this->getFile()->getNewStmts(),
+                $this->getFile()->getOriginalFileContent(),
                 $fqcn,
                 $alias
             );

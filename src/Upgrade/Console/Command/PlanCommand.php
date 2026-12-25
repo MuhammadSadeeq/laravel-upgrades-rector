@@ -53,6 +53,7 @@ final class PlanCommand extends Command
             'from-step', 'skip-step', 'no-git', 'allow-dirty', 'no-install',
             'no-tests', 'skip-tests', 'no-pint', 'annotate', 'constraint-policy',
             'structure', 'slim-config', 'no-interaction', 'working-dir', 'composer', 'reset',
+            'strict',
         ] as $option) {
             $value = $input->getOption($option);
 

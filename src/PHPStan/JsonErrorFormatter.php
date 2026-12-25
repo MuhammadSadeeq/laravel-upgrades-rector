@@ -49,12 +49,14 @@ final class JsonErrorFormatter implements ErrorFormatter
             // AnalysisResult wraps RuleErrors in Error objects. Keep this
             // method_exists guard for PHPStan 1.x compatibility, where the
             // metadata accessor was not present on every supported error.
-            if (method_exists($error, 'getMetadata')) {
-                $metadata = $error->getMetadata();
+            $metadata = $this->metadataArray(method_exists($error, 'getMetadata') ? $error->getMetadata() : []);
 
-                if ($metadata !== []) {
-                    $message['metadata'] = $metadata;
-                }
+            if ($error->getIdentifier() !== null && str_starts_with($error->getIdentifier(), 'laravelUpgrade.')) {
+                $metadata = UpgradeRuleMetadata::forError($error->getIdentifier(), $metadata);
+            }
+
+            if ($metadata !== []) {
+                $message['metadata'] = $metadata;
             }
 
             $fileErrors[$file]['messages'][] = $message;
@@ -73,5 +75,23 @@ final class JsonErrorFormatter implements ErrorFormatter
         $output->writeRaw((string) json_encode($errors, JSON_THROW_ON_ERROR | $flags));
 
         return $analysisResult->hasErrors() ? 1 : 0;
+    }
+
+    /** @return array<string, mixed> */
+    private function metadataArray(mixed $metadata): array
+    {
+        if (! is_array($metadata)) {
+            return [];
+        }
+
+        $stringKeyed = [];
+
+        foreach ($metadata as $key => $value) {
+            if (is_string($key)) {
+                $stringKeyed[$key] = $value;
+            }
+        }
+
+        return $stringKeyed;
     }
 }

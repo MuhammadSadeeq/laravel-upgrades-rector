@@ -8,7 +8,7 @@ use PHPUnit\Framework\TestCase;
 
 /**
  * Proves the carbon-3 set registers its rules ONLY when nesbot/carbon 3 is
- * installed in the analysed project (decision D5). Runs the real rector
+ * installed in the analysed project. Runs the real rector
  * binary twice against identical fixtures in two synthetic projects.
  */
 final class CarbonSetGatingTest extends TestCase

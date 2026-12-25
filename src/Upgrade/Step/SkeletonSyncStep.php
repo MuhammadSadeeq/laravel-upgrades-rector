@@ -36,6 +36,33 @@ final class SkeletonSyncStep implements StepInterface
             );
         }
 
+        // Preview mode keeps the filesystem at the starting major. A later
+        // transition would therefore compare the original project against a
+        // future base and could invent changes or conflicts that apply mode
+        // will never see.
+        if ($context->isPlanMode() && $context->fromMajor() > $context->currentMajor()) {
+            $message = sprintf(
+                'Skeleton synchronization for Laravel %d -> %d was deferred because plan mode does not materialize the preceding transitions.',
+                $context->fromMajor(),
+                $context->toMajor(),
+            );
+
+            return StepResult::skipped(
+                message: $message,
+                data: [
+                    'sync' => [
+                        'status' => 'deferred',
+                        'reason' => 'plan-mode-later-transition',
+                        'message' => $message,
+                    ],
+                    'findings' => [],
+                    'structure' => $structure,
+                    'forceConfig' => $forceConfig,
+                    'slimConfig' => $slimConfig,
+                ],
+            );
+        }
+
         try {
             $sync = $this->skeleton->syncProject(
                 $context->workingDirectory,

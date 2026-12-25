@@ -88,6 +88,13 @@ final class UpgradePlan
             throw new InvalidArgumentException(sprintf('Unknown upgrade step "%s".', $fromStep));
         }
 
+        $fromIndex = $fromStep === null ? null : array_search($fromStep, self::CANONICAL_STEPS, true);
+        $verifyIndex = array_search('verify', self::CANONICAL_STEPS, true);
+
+        if (is_int($fromIndex) && is_int($verifyIndex) && $fromIndex > $verifyIndex) {
+            throw new InvalidArgumentException('The from-step option must include the verify step; verification cannot be skipped.');
+        }
+
         $normalizedSkipSteps = $this->normalizeStepList($skipSteps);
 
         if (in_array('verify', $normalizedSkipSteps, true)) {

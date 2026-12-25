@@ -39,12 +39,12 @@
         ]
     },
     "13": {
-        "tag": "v13.10.1",
-        "commit": "5aad4ddf34d5e21dfe6b4c07eeac67d5bd5e08b0",
-        "fetchedAt": "2026-08-28T01:33:28+00:00",
+        "tag": "v13.11.0",
+        "commit": "06d016a364a37430eec9cbc52209adce3d7667ce",
+        "fetchedAt": "2026-12-24T12:41:28+00:00",
         "complete": true,
-        "size": 158331,
-        "treeSha256": "5c964f19c6672944a51e8723ea95fe99402776a805118aac335a069642299785",
+        "size": 158530,
+        "treeSha256": "ac9d1df8c41ede0784d03c69f8f690548167882fa62819820a2c119328ebd300",
         "excluded": [
             ".git",
             "README.md",

@@ -27,8 +27,14 @@ final class NonPhpFileMerger
     /** @var Closure(string): ?int */
     private readonly Closure $phpunitMajorResolver;
 
-    public function __construct(?callable $phpunitMajorResolver = null)
-    {
+    private readonly SkeletonConflictResolver $conflictResolver;
+
+    public function __construct(
+        ?callable $phpunitMajorResolver = null,
+        ?SkeletonConflictResolver $conflictResolver = null,
+    ) {
+        $this->conflictResolver = $conflictResolver ?? new SkeletonConflictResolver;
+
         if ($phpunitMajorResolver === null) {
             $this->phpunitMajorResolver = fn (string $projectDirectory): ?int => $this->detectPhpunitMajor($projectDirectory);
 
@@ -59,6 +65,23 @@ final class NonPhpFileMerger
         $merger = new ThreeWayMerger;
         $phpunitConflict = false;
         $phpunitMajor = ($this->phpunitMajorResolver)($projectDirectory);
+
+        $pendingResolutions = $this->preparePendingResolutions(
+            $projectDirectory,
+            $fromSkeletonDirectory,
+            $toSkeletonDirectory,
+            $phpunitMajor,
+            $collector,
+            $dryRun,
+        );
+
+        if ($pendingResolutions['conflicts'] !== []) {
+            return [
+                'changed' => [],
+                'conflicts' => $pendingResolutions['conflicts'],
+                'advisories' => $pendingResolutions['conflicts'],
+            ];
+        }
 
         foreach (self::THREE_WAY_FILES as $relative) {
             $oursPath = $projectDirectory.'/'.$relative;
@@ -100,6 +123,8 @@ final class NonPhpFileMerger
                 continue;
             }
 
+            $projectContents = $ours;
+
             // Do not infer an installed PHPUnit version from the target
             // skeleton. Without lock/vendor provenance, retain the project's
             // schema URL while still merging the rest of the XML.
@@ -117,6 +142,66 @@ final class NonPhpFileMerger
 
             if ($managedIgnoreEntry !== null) {
                 $ours = $this->withoutManagedIgnoreEntry($ours);
+            }
+
+            $resolution = $this->conflictResolver->inspect(
+                $projectDirectory,
+                $relative,
+                $this->targetMajor($fromSkeletonDirectory),
+                $this->targetMajor($toSkeletonDirectory),
+                $projectContents,
+                $base,
+                $theirs,
+            );
+
+            if ($resolution['status'] === 'ready') {
+                $resolved = $resolution['content'];
+
+                if ($resolved !== null) {
+                    if ($managedIgnoreEntry !== null) {
+                        $resolved = $this->withManagedIgnoreEntry($resolved, $managedIgnoreEntry);
+                    }
+
+                    if ($relative === 'phpunit.xml' && $phpunitMajor !== null) {
+                        $resolved = $this->withPhpunitSchema($resolved, $phpunitMajor);
+                    }
+
+                    if ($resolved !== $projectContents) {
+                        $changed[] = $relative;
+
+                        if (! $dryRun) {
+                            $this->write($oursPath, $resolved);
+                        }
+                    }
+
+                    if (! $dryRun) {
+                        $this->conflictResolver->markApplied($projectDirectory, $relative, $resolved);
+                    }
+                }
+
+                continue;
+            }
+
+            if ($resolution['status'] === 'applied') {
+                continue;
+            }
+
+            if ($resolution['status'] === 'blocked') {
+                $this->reportResolutionConflict(
+                    $collector,
+                    $this->targetMajor($toSkeletonDirectory),
+                    $relative,
+                    $resolution['reason'] ?? 'invalid resolution',
+                );
+                $changed[] = $relative;
+                $conflicts[] = $relative;
+                $advisories[] = $relative;
+
+                if ($relative === 'phpunit.xml') {
+                    $phpunitConflict = true;
+                }
+
+                continue;
             }
 
             $status = $merger->mergeWithStatus($ours, $base, $theirs);
@@ -152,8 +237,16 @@ final class NonPhpFileMerger
                 }
 
                 if (! $dryRun) {
-                    $conflictPath = $projectDirectory.'/.laravel-upgrade/merge/'.$relative.'.merged';
-                    $this->write($conflictPath, $status['content']);
+                    $this->conflictResolver->record(
+                        $projectDirectory,
+                        $relative,
+                        $this->targetMajor($fromSkeletonDirectory),
+                        $this->targetMajor($toSkeletonDirectory),
+                        $projectContents,
+                        $base,
+                        $theirs,
+                        $status['content'],
+                    );
                 }
 
                 continue;
@@ -252,6 +345,170 @@ final class NonPhpFileMerger
         return $contents.$suffix.$entry.$eol;
     }
 
+    private function reportResolutionConflict(
+        ?FindingCollector $collector,
+        int $targetMajor,
+        string $relative,
+        string $reason,
+    ): void {
+        $collector?->add(
+            'laravelUpgrade.skeletonMergeConflict',
+            Finding::SEVERITY_HIGH,
+            $targetMajor,
+            $relative,
+            0,
+            sprintf('Skeleton resolution for "%s" was not applied: %s.', $relative, $reason),
+            $this->resolutionAction($reason),
+        );
+    }
+
+    private function resolutionAction(string $reason): string
+    {
+        if ($reason === 'missing resolution artifact for provenance sidecar') {
+            return 'Preserve the sidecar, move it out of .laravel-upgrade/merge, confirm the project and snapshots, then rerun to generate a fresh artifact before continuing.';
+        }
+
+        if (str_contains($reason, 'conflict markers')) {
+            return 'Finish editing the resolution artifact, remove all conflict markers, and rerun continue.';
+        }
+
+        return 'Preserve the submitted artifact, move it and its .json provenance sidecar out of .laravel-upgrade/merge, confirm the project and snapshots, then rerun to generate a fresh artifact before continuing.';
+    }
+
+    /**
+     * Validate pending non-PHP resolutions before the existence branches
+     * below. The generic synchronizer handles all other paths, while this pass
+     * retains PHPUnit and managed .gitignore semantics when it applies them.
+     *
+     * @return array{conflicts: list<string>}
+     */
+    private function preparePendingResolutions(
+        string $projectDirectory,
+        string $fromSkeletonDirectory,
+        string $toSkeletonDirectory,
+        ?int $phpunitMajor,
+        ?FindingCollector $collector,
+        bool $dryRun,
+    ): array {
+        $discovered = $this->conflictResolver->discover($projectDirectory);
+        $paths = array_values(array_filter(
+            $discovered['paths'],
+            static fn (string $relative): bool => in_array($relative, self::THREE_WAY_FILES, true),
+        ));
+        $unsupported = array_values(array_diff($discovered['paths'], $paths));
+        $blocked = $discovered['unsafe'];
+
+        foreach ($unsupported as $relative) {
+            $projectContents = $this->resolutionContents($projectDirectory.'/'.$relative);
+            $baseContents = $this->resolutionContents($fromSkeletonDirectory.'/'.$relative);
+            $targetContents = $this->resolutionContents($toSkeletonDirectory.'/'.$relative);
+            $resolution = $this->conflictResolver->inspect(
+                $projectDirectory,
+                $relative,
+                $this->targetMajor($fromSkeletonDirectory),
+                $this->targetMajor($toSkeletonDirectory),
+                $projectContents,
+                $baseContents,
+                $targetContents,
+            );
+
+            if ($resolution['status'] === 'none' || $resolution['status'] === 'applied') {
+                continue;
+            }
+
+            // SkeletonStep owns generic artifacts. During its dry-run pass
+            // the artifact intentionally remains on disk, so do not mistake
+            // that still-valid generic input for a non-PHP conflict.
+            if ($resolution['status'] === 'ready' && $dryRun) {
+                continue;
+            }
+
+            $this->reportResolutionConflict(
+                $collector,
+                $this->targetMajor($toSkeletonDirectory),
+                $relative,
+                $resolution['status'] === 'blocked'
+                    ? ($resolution['reason'] ?? 'invalid resolution')
+                    : 'resolution path is not handled by the non-PHP skeleton merger',
+            );
+            $blocked[] = $relative;
+        }
+
+        foreach ($discovered['unsafe'] as $unsafe) {
+            $this->reportResolutionConflict(
+                $collector,
+                $this->targetMajor($toSkeletonDirectory),
+                $unsafe,
+                'unsafe resolution artifact path',
+            );
+        }
+
+        foreach ($paths as $relative) {
+            if ($this->conflictResolver->hasPendingArtifact($projectDirectory, $relative)
+                && (! is_file($projectDirectory.'/'.$relative)
+                    || is_link($projectDirectory.'/'.$relative)
+                    || ! is_readable($projectDirectory.'/'.$relative)
+                    || ! is_file($toSkeletonDirectory.'/'.$relative)
+                    || is_link($toSkeletonDirectory.'/'.$relative)
+                    || ! is_readable($toSkeletonDirectory.'/'.$relative))) {
+                $this->reportResolutionConflict(
+                    $collector,
+                    $this->targetMajor($toSkeletonDirectory),
+                    $relative,
+                    'the project or target file for the pending resolution is missing or unsafe',
+                );
+                $blocked[] = $relative;
+
+                continue;
+            }
+
+            $projectContents = $this->resolutionContents($projectDirectory.'/'.$relative);
+            $baseContents = $this->resolutionContents($fromSkeletonDirectory.'/'.$relative);
+            $targetContents = $this->resolutionContents($toSkeletonDirectory.'/'.$relative);
+
+            if ($relative === 'phpunit.xml' && $phpunitMajor === null) {
+                $targetContents = $this->preservePhpunitSchema($projectContents, $targetContents);
+            }
+
+            $resolution = $this->conflictResolver->inspect(
+                $projectDirectory,
+                $relative,
+                $this->targetMajor($fromSkeletonDirectory),
+                $this->targetMajor($toSkeletonDirectory),
+                $projectContents,
+                $baseContents,
+                $targetContents,
+            );
+
+            if ($resolution['status'] === 'blocked') {
+                $this->reportResolutionConflict(
+                    $collector,
+                    $this->targetMajor($toSkeletonDirectory),
+                    $relative,
+                    $resolution['reason'] ?? 'invalid resolution',
+                );
+                $blocked[] = $relative;
+            }
+        }
+
+        if ($blocked !== []) {
+            return ['conflicts' => array_values(array_unique($blocked))];
+        }
+
+        return ['conflicts' => []];
+    }
+
+    private function resolutionContents(string $path): string
+    {
+        if (! is_file($path) || is_link($path)) {
+            return '';
+        }
+
+        $contents = file_get_contents($path);
+
+        return is_string($contents) ? $contents : '';
+    }
+
     public function updatePhpunitSchema(string $path, int $phpunitMajor, bool $dryRun = false): bool
     {
         if (! is_file($path)) {
@@ -264,13 +521,9 @@ final class NonPhpFileMerger
             return false;
         }
 
-        $updated = preg_replace(
-            '/https:\/\/schema\.phpunit\.de\/\d+(?:\.\d+)*\/phpunit\.xsd/',
-            'https://schema.phpunit.de/'.$phpunitMajor.'.0/phpunit.xsd',
-            $contents
-        );
+        $updated = $this->withPhpunitSchema($contents, $phpunitMajor);
 
-        if (! is_string($updated) || $updated === $contents) {
+        if ($updated === $contents) {
             return false;
         }
 
@@ -279,6 +532,17 @@ final class NonPhpFileMerger
         }
 
         return true;
+    }
+
+    private function withPhpunitSchema(string $contents, int $phpunitMajor): string
+    {
+        $updated = preg_replace(
+            '/https:\/\/schema\.phpunit\.de\/\d+(?:\.\d+)*\/phpunit\.xsd/',
+            'https://schema.phpunit.de/'.$phpunitMajor.'.0/phpunit.xsd',
+            $contents
+        );
+
+        return is_string($updated) ? $updated : $contents;
     }
 
     private function write(string $path, string $contents, ?int $sourceMode = null): void

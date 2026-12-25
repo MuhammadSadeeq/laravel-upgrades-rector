@@ -24,7 +24,7 @@ final class ReleaseConsistencyTest extends TestCase
     public function test_cli_and_report_surfaces_use_the_canonical_package_version(): void
     {
         self::assertSame('muhammadsadeeq/laravel-upgrades-rector', PackageInfo::NAME);
-        self::assertSame('1.0.0', PackageInfo::VERSION);
+        self::assertSame('1.1.0', PackageInfo::VERSION);
         self::assertSame(PackageInfo::VERSION, Application::VERSION);
         self::assertSame(PackageInfo::TOOL, UpgradeReportGenerator::TOOL);
 
@@ -54,24 +54,24 @@ final class ReleaseConsistencyTest extends TestCase
 
     public function test_initial_release_uses_a_github_tag_link(): void
     {
-        $directory = $this->repositoryFixture();
+        $directory = $this->initialPublishedReleaseFixture();
 
         try {
-            self::assertSame([], (new ReleaseValidator($directory))->validate());
+            self::assertSame([], (new ReleaseValidator($directory, '1.0.2'))->validate());
 
             $changelogPath = $directory.'/CHANGELOG.md';
             $changelog = (string) file_get_contents($changelogPath);
             $updated = str_replace(
-                '[1.0.0]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/releases/tag/v1.0.0',
-                '[1.0.0]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v0.9.0...v1.0.0',
+                '[1.0.2]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/releases/tag/v1.0.2',
+                '[1.0.2]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.1...v1.0.2',
                 $changelog,
             );
             file_put_contents($changelogPath, $updated);
 
-            $errors = (new ReleaseValidator($directory))->validate();
+            $errors = (new ReleaseValidator($directory, '1.0.2'))->validate();
 
             self::assertStringContainsString(
-                'CHANGELOG.md [1.0.0] link must be "https://github.com/muhammadsadeeq/laravel-upgrades-rector/releases/tag/v1.0.0".',
+                'CHANGELOG.md [1.0.2] link must be "https://github.com/muhammadsadeeq/laravel-upgrades-rector/releases/tag/v1.0.2".',
                 implode("\n", $errors),
             );
         } finally {
@@ -87,33 +87,33 @@ final class ReleaseConsistencyTest extends TestCase
             $changelogPath = $directory.'/CHANGELOG.md';
             $changelog = (string) file_get_contents($changelogPath);
             $changelog = str_replace(
-                '## [1.0.0] — 2026-08-30',
-                "## [1.1.0] — 2026-08-31\n\nFuture release.\n\n## [1.0.0] — 2026-08-30",
+                '## [1.1.0] — 2026-12-25',
+                "## [1.2.0] — 2026-12-26\n\nFuture release.\n\n## [1.1.0] — 2026-12-25",
                 $changelog,
             );
             $changelog = str_replace(
-                '[Unreleased]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.0...HEAD',
                 '[Unreleased]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.1.0...HEAD',
+                '[Unreleased]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.2.0...HEAD',
                 $changelog,
             );
-            $changelog .= "\n[1.1.0]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.0...v1.1.0\n";
+            $changelog .= "\n[1.2.0]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.1.0...v1.2.0\n";
             file_put_contents($changelogPath, $changelog);
 
-            self::assertSame([], (new ReleaseValidator($directory, '1.1.0'))->validate());
+            self::assertSame([], (new ReleaseValidator($directory, '1.2.0'))->validate());
 
             file_put_contents(
                 $changelogPath,
                 str_replace(
-                    '[1.1.0]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.0...v1.1.0',
-                    '[1.1.0]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/releases/tag/v1.1.0',
+                    '[1.2.0]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.1.0...v1.2.0',
+                    '[1.2.0]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/releases/tag/v1.2.0',
                     $changelog,
                 ),
             );
 
-            $errors = (new ReleaseValidator($directory, '1.1.0'))->validate();
+            $errors = (new ReleaseValidator($directory, '1.2.0'))->validate();
 
             self::assertStringContainsString(
-                'CHANGELOG.md [1.1.0] link must be "https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.0...v1.1.0".',
+                'CHANGELOG.md [1.2.0] link must be "https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.1.0...v1.2.0".',
                 implode("\n", $errors),
             );
         } finally {
@@ -182,16 +182,16 @@ final class ReleaseConsistencyTest extends TestCase
     public function test_changelog_release_date_must_be_exact_and_calendar_valid(): void
     {
         foreach ([
-            'missing' => "## [1.0.0]\n",
-            'invalid' => '## [1.0.0] — 2026-02-30',
-            'suffix' => '## [1.0.0] — 2026-08-30 trailing',
+            'missing' => "## [1.1.0]\n",
+            'invalid' => '## [1.1.0] — 2026-02-30',
+            'suffix' => '## [1.1.0] — 2026-12-25 trailing',
         ] as $label => $replacement) {
             $directory = $this->repositoryFixture();
 
             try {
                 $changelogPath = $directory.'/CHANGELOG.md';
                 $changelog = (string) file_get_contents($changelogPath);
-                $updated = str_replace('## [1.0.0] — 2026-08-30', $replacement, $changelog);
+                $updated = str_replace('## [1.1.0] — 2026-12-25', $replacement, $changelog);
                 file_put_contents($changelogPath, $updated);
 
                 $errors = (new ReleaseValidator($directory))->validate();
@@ -206,7 +206,7 @@ final class ReleaseConsistencyTest extends TestCase
 
     public function test_annotated_tag_at_head_passes_tag_validation(): void
     {
-        $directory = $this->repositoryFixture();
+        $directory = $this->initialPublishedReleaseFixture();
 
         try {
             $this->git($directory, ['init', '-q']);
@@ -214,9 +214,9 @@ final class ReleaseConsistencyTest extends TestCase
             $this->git($directory, ['config', 'user.name', 'Release Test']);
             $this->git($directory, ['add', 'composer.json', 'CHANGELOG.md']);
             $this->git($directory, ['commit', '-qm', 'fixture']);
-            $this->git($directory, ['tag', '-a', 'v1.0.0', '-m', 'Release v1.0.0']);
+            $this->git($directory, ['tag', '-a', 'v1.0.2', '-m', 'Release v1.0.2']);
 
-            self::assertSame([], (new ReleaseValidator($directory))->validate());
+            self::assertSame([], (new ReleaseValidator($directory, '1.0.2'))->validate());
         } finally {
             $this->removeDirectory($directory);
         }
@@ -224,7 +224,7 @@ final class ReleaseConsistencyTest extends TestCase
 
     public function test_lightweight_tag_is_rejected_when_validating_a_release_tag(): void
     {
-        $directory = $this->repositoryFixture();
+        $directory = $this->initialPublishedReleaseFixture();
 
         try {
             $this->git($directory, ['init', '-q']);
@@ -232,9 +232,9 @@ final class ReleaseConsistencyTest extends TestCase
             $this->git($directory, ['config', 'user.name', 'Release Test']);
             $this->git($directory, ['add', 'composer.json', 'CHANGELOG.md']);
             $this->git($directory, ['commit', '-qm', 'fixture']);
-            $this->git($directory, ['tag', 'v1.0.0']);
+            $this->git($directory, ['tag', 'v1.0.2']);
 
-            $errors = (new ReleaseValidator($directory))->validate();
+            $errors = (new ReleaseValidator($directory, '1.0.2'))->validate();
 
             self::assertNotSame([], $errors);
             self::assertStringContainsString('annotated tag', implode("\n", $errors));
@@ -245,7 +245,7 @@ final class ReleaseConsistencyTest extends TestCase
 
     public function test_annotated_tag_that_does_not_point_at_head_is_rejected(): void
     {
-        $directory = $this->repositoryFixture();
+        $directory = $this->initialPublishedReleaseFixture();
 
         try {
             $this->git($directory, ['init', '-q']);
@@ -253,12 +253,12 @@ final class ReleaseConsistencyTest extends TestCase
             $this->git($directory, ['config', 'user.name', 'Release Test']);
             $this->git($directory, ['add', 'composer.json', 'CHANGELOG.md']);
             $this->git($directory, ['commit', '-qm', 'release']);
-            $this->git($directory, ['tag', '-a', 'v1.0.0', '-m', 'Release v1.0.0']);
+            $this->git($directory, ['tag', '-a', 'v1.0.2', '-m', 'Release v1.0.2']);
             file_put_contents($directory.'/composer.json', (string) file_get_contents($directory.'/composer.json')."\n");
             $this->git($directory, ['add', 'composer.json']);
             $this->git($directory, ['commit', '-qm', 'post-release change']);
 
-            $errors = (new ReleaseValidator($directory))->validate('v1.0.0');
+            $errors = (new ReleaseValidator($directory, '1.0.2'))->validate('v1.0.2');
 
             self::assertStringContainsString('point at HEAD', implode("\n", $errors));
         } finally {
@@ -272,6 +272,28 @@ final class ReleaseConsistencyTest extends TestCase
         mkdir($directory, 0777, true);
         copy($this->root.'/composer.json', $directory.'/composer.json');
         copy($this->root.'/CHANGELOG.md', $directory.'/CHANGELOG.md');
+
+        return $directory;
+    }
+
+    private function initialPublishedReleaseFixture(): string
+    {
+        $directory = $this->repositoryFixture();
+        $changelogPath = $directory.'/CHANGELOG.md';
+        file_put_contents($changelogPath, <<<'MARKDOWN'
+# Changelog
+
+## [Unreleased]
+
+Changes for the next release will be documented here.
+
+## [1.0.2] — 2026-04-08
+
+First public release.
+
+[Unreleased]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/compare/v1.0.2...HEAD
+[1.0.2]: https://github.com/muhammadsadeeq/laravel-upgrades-rector/releases/tag/v1.0.2
+MARKDOWN);
 
         return $directory;
     }

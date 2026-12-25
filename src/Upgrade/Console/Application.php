@@ -38,15 +38,18 @@ final class Application extends SymfonyApplication
         $supportPolicy ??= SupportPolicy::default();
         $versionDetector = new ProjectVersionDetector;
 
-        $this->add(new ContinueCommand($runtime, $supportPolicy));
-        $this->add(new DepsCommand($supportPolicy));
-        $this->add(new SkeletonCommand($stepRuntime, $versionDetector, $supportPolicy));
-        $this->add(new CodeCommand($stepRuntime, $versionDetector, $supportPolicy));
-        $this->add(new AdviseCommand($stepRuntime, $versionDetector, $supportPolicy));
-        $this->add(new PostCommand($stepRuntime, $versionDetector, $supportPolicy));
-        $this->add(new VerifyCommand($stepRuntime, $versionDetector, $supportPolicy));
-        $this->add(new ToCommand($runtime, $versionDetector, supportPolicy: $supportPolicy));
-        $this->add(new PlanCommand($runtime, $versionDetector, supportPolicy: $supportPolicy));
-        $this->add(new ReportCommand);
+        // Symfony 8 removed add(); addCommands() exists on every supported release.
+        $this->addCommands([
+            new ContinueCommand($runtime, $supportPolicy),
+            new DepsCommand($supportPolicy, $versionDetector),
+            new SkeletonCommand($stepRuntime, $versionDetector, $supportPolicy),
+            new CodeCommand($stepRuntime, $versionDetector, $supportPolicy),
+            new AdviseCommand($stepRuntime, $versionDetector, $supportPolicy),
+            new PostCommand($stepRuntime, $versionDetector, $supportPolicy),
+            new VerifyCommand($stepRuntime, $versionDetector, $supportPolicy),
+            new ToCommand($runtime, $versionDetector, supportPolicy: $supportPolicy),
+            new PlanCommand($runtime, $versionDetector, supportPolicy: $supportPolicy),
+            new ReportCommand,
+        ]);
     }
 }

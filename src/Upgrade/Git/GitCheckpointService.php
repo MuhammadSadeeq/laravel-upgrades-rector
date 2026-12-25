@@ -37,6 +37,9 @@ final class GitCheckpointService
     /** @var list<string> */
     private array $pendingCodePaths = [];
 
+    /** @var list<string> */
+    private array $pendingSkeletonPaths = [];
+
     public function __construct(
         private readonly ProcessRunner $processRunner,
         private readonly ?BinaryResolver $binaryResolver = null,
@@ -104,8 +107,10 @@ final class GitCheckpointService
         $this->repositoryRoot = str_replace('\\', '/', $repository);
         $this->baselineFile = $this->projectRoot.'/.laravel-upgrade/git-baseline.json';
         $storedBaseline = $this->loadBaseline($context);
-        $this->baselinePaths = $storedBaseline['paths'] ?? $this->statusPaths($statusResult->combinedOutput());
+        $this->baselinePaths = $storedBaseline['paths']
+            ?? array_fill_keys(array_keys($this->statusPaths($statusResult->combinedOutput())), true);
         $this->pendingCodePaths = $storedBaseline['pending'] ?? [];
+        $this->pendingSkeletonPaths = $storedBaseline['pendingSkeleton'] ?? [];
         $this->active = true;
 
         if ($storedBaseline === null) {
@@ -129,7 +134,21 @@ final class GitCheckpointService
         foreach ($result->changedFiles as $changedFile) {
             $safe = $this->projectRelativePath($changedFile);
 
-            if ($safe !== null && ! in_array($safe, $this->pendingCodePaths, true)) {
+            if ($safe === null) {
+                continue;
+            }
+
+            $pendingPaths = $step === 'skeleton'
+                ? $this->pendingSkeletonPaths
+                : $this->pendingCodePaths;
+
+            if (in_array($safe, $pendingPaths, true)) {
+                continue;
+            }
+
+            if ($step === 'skeleton') {
+                $this->pendingSkeletonPaths[] = $safe;
+            } else {
                 $this->pendingCodePaths[] = $safe;
             }
         }
@@ -144,7 +163,9 @@ final class GitCheckpointService
                 : GitCheckpointResult::successful('No git checkpoint is required for this step.', ['step' => $step]);
         }
 
-        $paths = $result->changedFiles;
+        $paths = $step === 'skeleton'
+            ? array_merge($this->pendingSkeletonPaths, $result->changedFiles)
+            : $result->changedFiles;
         $message = sprintf('chore(upgrade): sync Laravel %d skeleton', $context->toMajor());
 
         if ($step === 'dependencies') {
@@ -161,7 +182,10 @@ final class GitCheckpointService
         $checkpoint = $this->commitPaths($context, $paths, $message);
 
         if ($checkpoint->isSuccessful()) {
-            if ($step === 'post') {
+            if ($step === 'skeleton') {
+                $this->pendingSkeletonPaths = [];
+                $this->persistBaseline($context);
+            } elseif ($step === 'post') {
                 $this->pendingCodePaths = [];
                 $this->persistBaseline($context);
             }
@@ -169,7 +193,46 @@ final class GitCheckpointService
             return $checkpoint;
         }
 
+        if ($step === 'skeleton' && $checkpoint->isSkipped()) {
+            $this->pendingSkeletonPaths = [];
+            $this->persistBaseline($context);
+        }
+
         return $checkpoint;
+    }
+
+    /**
+     * Retain skeleton paths changed before a conflict without checkpointing
+     * a partially completed step. A later successful continue reuses these
+     * paths so the skeleton checkpoint includes files that are already equal
+     * to the target snapshot on the retry.
+     */
+    public function rememberFailedSkeleton(UpgradeContext $context, StepResult $result): GitCheckpointResult
+    {
+        $prepared = $this->prepare($context);
+
+        if (! $prepared->isSuccessful() && ! $prepared->isSkipped()) {
+            return $prepared;
+        }
+
+        foreach ($result->changedFiles as $changedFile) {
+            $safe = $this->projectRelativePath($changedFile);
+
+            if ($safe !== null && ! in_array($safe, $this->pendingSkeletonPaths, true)) {
+                $this->pendingSkeletonPaths[] = $safe;
+            }
+        }
+
+        if ($this->active) {
+            $this->persistBaseline($context);
+        }
+
+        return $prepared->isSkipped()
+            ? $prepared
+            : GitCheckpointResult::successful(
+                'Skeleton paths retained for the resolved continue checkpoint.',
+                ['pending' => $this->pendingSkeletonPaths],
+            );
     }
 
     public function finalize(UpgradeContext $context): GitCheckpointResult
@@ -276,24 +339,32 @@ final class GitCheckpointService
 
         $git = $this->binaryResolver()->gitBinary();
         $pathsToStage = array_keys($safePaths);
+        // An already staged deletion matches no file, so `git add` would
+        // reject it; `git commit --only` still records it.
+        $pathsToAdd = array_values(array_filter(
+            $pathsToStage,
+            static fn (string $path): bool => $current[$path] !== 'D ',
+        ));
 
-        try {
-            $add = $this->processRunner->run(new ProcessRequest(
-                array_merge([$git, 'add', '--'], $pathsToStage),
-                $this->gitWorkingDirectory($context),
-            ));
-        } catch (Throwable $exception) {
-            return GitCheckpointResult::failed(
-                'Git could not stage the checkpoint files: '.$exception->getMessage(),
-                ['check' => 'git-add', 'paths' => $pathsToStage],
-            );
-        }
+        if ($pathsToAdd !== []) {
+            try {
+                $add = $this->processRunner->run(new ProcessRequest(
+                    array_merge([$git, 'add', '--'], $pathsToAdd),
+                    $this->gitWorkingDirectory($context),
+                ));
+            } catch (Throwable $exception) {
+                return GitCheckpointResult::failed(
+                    'Git could not stage the checkpoint files: '.$exception->getMessage(),
+                    ['check' => 'git-add', 'paths' => $pathsToStage],
+                );
+            }
 
-        if (! $add->isSuccessful()) {
-            return GitCheckpointResult::failed(
-                'Git could not stage the checkpoint files.',
-                ['check' => 'git-add', 'paths' => $pathsToStage, 'process' => $this->processData($add)],
-            );
+            if (! $add->isSuccessful()) {
+                return GitCheckpointResult::failed(
+                    'Git could not stage the checkpoint files.',
+                    ['check' => 'git-add', 'paths' => $pathsToStage, 'process' => $this->processData($add)],
+                );
+            }
         }
 
         try {
@@ -328,7 +399,7 @@ final class GitCheckpointService
         );
     }
 
-    /** @return array<string, true>|null */
+    /** @return array<string, string>|null path => porcelain status code */
     private function currentStatus(UpgradeContext $context): ?array
     {
         $git = $this->binaryResolver()->gitBinary();
@@ -362,7 +433,7 @@ final class GitCheckpointService
         return $paths;
     }
 
-    /** @return array<string, true> */
+    /** @return array<string, string> path => porcelain status code */
     private function statusPaths(string $output): array
     {
         $paths = [];
@@ -377,18 +448,20 @@ final class GitCheckpointService
             }
 
             $path = substr($record, 3);
+            $status = substr($record, 0, 2);
 
             if ($path !== '') {
-                $paths[$path] = true;
+                $paths[$path] = $status;
             }
 
-            // Porcelain v1 -z emits the new path as a second NUL-delimited
-            // record for renames/copies. Include it in the safety set too.
+            // Porcelain v1 -z emits the original path as a second
+            // NUL-delimited record for renames/copies. Include it in the
+            // safety set too; a staged rename has already removed it.
             if (($record[0] === 'R' || $record[0] === 'C') && isset($records[$index + 1])) {
-                $renamedPath = $records[++$index];
+                $originalPath = $records[++$index];
 
-                if ($renamedPath !== '') {
-                    $paths[$renamedPath] = true;
+                if ($originalPath !== '') {
+                    $paths[$originalPath] = $status === 'R ' ? 'D ' : $status;
                 }
             }
         }
@@ -396,7 +469,7 @@ final class GitCheckpointService
         return $paths;
     }
 
-    /** @return array{paths: array<string, true>, pending: list<string>}|null */
+    /** @return array{paths: array<string, true>, pending: list<string>, pendingSkeleton: list<string>}|null */
     private function loadBaseline(UpgradeContext $context): ?array
     {
         if (! is_file($this->baselineFile)) {
@@ -455,7 +528,33 @@ final class GitCheckpointService
             $pending[] = $safePath;
         }
 
-        return ['paths' => $paths, 'pending' => array_values(array_unique($pending))];
+        $rawPendingSkeleton = $decoded['pendingSkeleton'] ?? [];
+
+        if (! is_array($rawPendingSkeleton)) {
+            return null;
+        }
+
+        $pendingSkeleton = [];
+
+        foreach ($rawPendingSkeleton as $path) {
+            if (! is_string($path)) {
+                return null;
+            }
+
+            $safePath = $this->projectRelativePath($path);
+
+            if ($safePath === null) {
+                return null;
+            }
+
+            $pendingSkeleton[] = $safePath;
+        }
+
+        return [
+            'paths' => $paths,
+            'pending' => array_values(array_unique($pending)),
+            'pendingSkeleton' => array_values(array_unique($pendingSkeleton)),
+        ];
     }
 
     private function persistBaseline(UpgradeContext $context): void
@@ -471,6 +570,7 @@ final class GitCheckpointService
             'repository' => $this->repositoryRoot,
             'paths' => array_keys($this->baselinePaths),
             'pending' => $this->pendingCodePaths,
+            'pendingSkeleton' => $this->pendingSkeletonPaths,
         ], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR)."\n";
         $temporaryPath = tempnam($directory, 'baseline-');
 

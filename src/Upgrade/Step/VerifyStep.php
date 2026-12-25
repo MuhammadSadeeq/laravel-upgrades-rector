@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step;
 
 use JsonException;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\ComposerProcessAdapter;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\BinaryResolver;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRequest;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessResult;
@@ -55,7 +56,15 @@ final class VerifyStep implements StepInterface
                 );
             }
 
-            return $this->finish($context, $collector, $checks, $changed['files'], [], 'changed-file-containment');
+            return $this->finish(
+                $context,
+                $collector,
+                $checks,
+                $changed['files'],
+                [],
+                'changed-file-containment',
+                $changed['deferred'],
+            );
         }
 
         $composer = $this->composerBinary($context);
@@ -64,9 +73,29 @@ final class VerifyStep implements StepInterface
             $collector,
             $checks,
             'composer-validate',
-            [$composer, 'validate', '--strict'],
+            [$composer, ...ComposerProcessAdapter::validateArguments(checkLock: true)],
             'composer.json',
         );
+
+        foreach ($changed['deferred'] as $file) {
+            $relative = $this->relativePath($file, $project) ?? basename($file);
+            $checks[] = [
+                'id' => 'lint:'.$relative,
+                'status' => 'deferred',
+                'reason' => 'planned-file-not-created',
+                'file' => $relative,
+            ];
+        }
+
+        foreach ($changed['deleted'] as $file) {
+            $relative = $this->relativePath($file, $project) ?? basename($file);
+            $checks[] = [
+                'id' => 'lint:'.$relative,
+                'status' => 'skipped',
+                'reason' => 'deleted',
+                'file' => $relative,
+            ];
+        }
 
         foreach ($changed['files'] as $file) {
             if (strtolower(pathinfo($file, PATHINFO_EXTENSION)) !== 'php') {
@@ -174,13 +203,22 @@ final class VerifyStep implements StepInterface
 
         $this->verifyPhpStan($context, $collector, $checks, $project);
 
-        return $this->finish($context, $collector, $checks, $changed['files'], $classes, 'verification');
+        return $this->finish(
+            $context,
+            $collector,
+            $checks,
+            $changed['files'],
+            $classes,
+            'verification',
+            $changed['deferred'],
+        );
     }
 
     /**
      * @param  list<array<string, mixed>>  &$checks
      * @param  list<string>  $changedFiles
      * @param  list<string>  $classes
+     * @param  list<string>  $deferredFiles
      */
     private function finish(
         UpgradeContext $context,
@@ -189,6 +227,7 @@ final class VerifyStep implements StepInterface
         array $changedFiles,
         array $classes,
         string $check,
+        array $deferredFiles = [],
     ): StepResult {
         $findings = array_map(
             static fn (Finding $finding): array => $finding->toArray(),
@@ -199,6 +238,7 @@ final class VerifyStep implements StepInterface
             'checks' => $checks,
             'changedFiles' => $changedFiles,
             'changedClasses' => $classes,
+            'deferredFiles' => $deferredFiles,
             'findings' => $findings,
         ];
 
@@ -476,7 +516,10 @@ final class VerifyStep implements StepInterface
     }
 
     /**
-     * @return array{files: list<string>, invalid: list<string>}
+     * A contained path that does not exist is a file that a preview has yet to
+     * create, or one the upgrade (or the user) deleted once it has been applied.
+     *
+     * @return array{files: list<string>, deferred: list<string>, deleted: list<string>, invalid: list<string>}
      */
     private function changedFiles(UpgradeContext $context, string $project): array
     {
@@ -493,10 +536,12 @@ final class VerifyStep implements StepInterface
         }
 
         $files = [];
+        $deferred = [];
+        $deleted = [];
         $invalid = [];
 
         foreach (array_values(array_unique($values)) as $value) {
-            $resolved = $this->projectFile($project, $value);
+            $resolved = $this->resolveChangedFile($project, $value);
 
             if ($resolved === null) {
                 $invalid[] = $value;
@@ -504,13 +549,21 @@ final class VerifyStep implements StepInterface
                 continue;
             }
 
-            $files[] = $resolved;
+            if (! $resolved['missing']) {
+                $files[] = $resolved['path'];
+            } elseif ($context->isPlanMode()) {
+                $deferred[] = $resolved['path'];
+            } else {
+                $deleted[] = $resolved['path'];
+            }
         }
 
         sort($files);
+        sort($deferred);
+        sort($deleted);
         sort($invalid);
 
-        return ['files' => $files, 'invalid' => $invalid];
+        return ['files' => $files, 'deferred' => $deferred, 'deleted' => $deleted, 'invalid' => $invalid];
     }
 
     /**
@@ -1004,6 +1057,107 @@ final class VerifyStep implements StepInterface
         }
 
         return false;
+    }
+
+    /**
+     * Resolve a changed file while preserving the distinction between an
+     * existing file and a safe path at which no file exists.
+     *
+     * @return array{path: string, missing: bool}|null
+     */
+    private function resolveChangedFile(string $project, string $path): ?array
+    {
+        $project = rtrim(str_replace('\\', '/', $project), '/');
+        $normalized = str_replace('\\', '/', $path);
+
+        if ($normalized === '' || str_contains($normalized, "\0")) {
+            return null;
+        }
+
+        $segments = explode('/', $normalized);
+        $absolute = str_starts_with($normalized, '/') || preg_match('/^[A-Za-z]:\//', $normalized) === 1;
+        $firstSegment = $absolute && str_starts_with($normalized, '/') ? 1 : 0;
+
+        foreach ($segments as $index => $segment) {
+            if ($segment === '..' || $segment === '.'
+                || ($segment === '' && $index >= $firstSegment)) {
+                return null;
+            }
+        }
+
+        // Preserve the existing resolver's behavior for files that already
+        // exist, including safe absolute aliases and in-project symlinks.
+        $existing = $this->projectFile($project, $path);
+
+        if ($existing !== null) {
+            return ['path' => $existing, 'missing' => false];
+        }
+
+        $candidate = $absolute
+            ? $normalized
+            : $project.'/'.ltrim($normalized, '/');
+        $candidate = rtrim($candidate, '/');
+
+        // Relative changed paths must be lexically rooted in the project.
+        // Absolute aliases are checked through their nearest existing
+        // ancestor below so harmless system aliases such as /var -> /private
+        // continue to resolve exactly as projectFile() did for real files.
+        if (! $absolute && $candidate !== $project && ! str_starts_with($candidate, $project.'/')) {
+            return null;
+        }
+
+        if ($absolute && str_starts_with($candidate, $project)
+            && $candidate !== $project && ! str_starts_with($candidate, $project.'/')) {
+            return null;
+        }
+
+        $resolved = realpath($candidate);
+
+        if ($resolved !== false) {
+            if (! $this->withinProject($resolved, $project) || ! is_file($resolved)) {
+                return null;
+            }
+
+            return [
+                'path' => str_replace('\\', '/', $resolved),
+                'missing' => false,
+            ];
+        }
+
+        // realpath() fails for a planned or deleted file. Walk
+        // back to the nearest existing ancestor and resolve that ancestor so
+        // every existing symlink component is still checked for an escape.
+        $ancestor = $candidate;
+
+        while (@lstat($ancestor) === false) {
+            $parent = str_replace('\\', '/', dirname($ancestor));
+
+            if ($parent === $ancestor) {
+                return null;
+            }
+
+            $ancestor = $parent;
+        }
+
+        $resolvedAncestor = realpath($ancestor);
+
+        if ($resolvedAncestor === false
+            || ! $this->withinProject($resolvedAncestor, $project)
+            || ! is_dir($resolvedAncestor)) {
+            return null;
+        }
+
+        $deferredPath = $candidate;
+
+        if ($candidate !== $project && ! str_starts_with($candidate, $project.'/')) {
+            $suffix = ltrim(substr($candidate, strlen($ancestor)), '/');
+            $deferredPath = rtrim(str_replace('\\', '/', $resolvedAncestor), '/').($suffix === '' ? '' : '/'.$suffix);
+        }
+
+        return [
+            'path' => $deferredPath,
+            'missing' => true,
+        ];
     }
 
     private function projectFile(string $project, string $path): ?string

@@ -39,6 +39,8 @@ final class SkeletonStep
 
     private ThreeWayMerger $threeWayMerger;
 
+    private SkeletonConflictResolver $conflictResolver;
+
     private SkeletonRepository $repository;
 
     /** Prevents the generic transaction preflight from recursing into modern migration. */
@@ -48,12 +50,14 @@ final class SkeletonStep
         ?SkeletonRepository $repository = null,
         ?ConfigArrayMerger $merger = null,
         ?FileClassifier $classifier = null,
-        ?ThreeWayMerger $threeWayMerger = null
+        ?ThreeWayMerger $threeWayMerger = null,
+        ?SkeletonConflictResolver $conflictResolver = null,
     ) {
         $this->repository = $repository ?? new SkeletonRepository;
         $this->merger = $merger ?? new ConfigArrayMerger;
         $this->classifier = $classifier ?? new FileClassifier;
         $this->threeWayMerger = $threeWayMerger ?? new ThreeWayMerger;
+        $this->conflictResolver = $conflictResolver ?? new SkeletonConflictResolver;
     }
 
     /**
@@ -126,7 +130,7 @@ final class SkeletonStep
         $fromDirectory = $this->repository->path($fromMajor);
         $toDirectory = $this->repository->path($targetMajor);
 
-        if (! is_dir($fromDirectory) || ! is_dir($toDirectory) || ! is_dir($projectDirectory)) {
+        if (! is_dir($projectDirectory)) {
             return [
                 'changed' => [],
                 'added' => [],
@@ -138,11 +142,83 @@ final class SkeletonStep
             ];
         }
 
+        $snapshotsComplete = $this->repository->isComplete($fromMajor)
+            && $this->repository->isComplete($targetMajor);
+        /** @var array{added: list<string>, removed: list<string>, modified: list<string>, renamed: array<string, string>}|null $classification */
+        $classification = $snapshotsComplete
+            ? $this->classifier->classify($fromDirectory, $toDirectory)
+            : null;
+
+        $pendingResolutions = $this->preparePendingResolutions(
+            $projectDirectory,
+            $fromDirectory,
+            $toDirectory,
+            $fromMajor,
+            $targetMajor,
+            $collector,
+            $structure,
+            $classification,
+        );
+
+        if ($pendingResolutions['conflicts'] !== []) {
+            return [
+                'changed' => [],
+                'added' => [],
+                'removed' => [],
+                'modified' => [],
+                'renamed' => [],
+                'conflicts' => $pendingResolutions['conflicts'],
+                'deleted' => [],
+            ];
+        }
+
+        if (! is_dir($fromDirectory) || ! is_dir($toDirectory)) {
+            return [
+                'changed' => [],
+                'added' => [],
+                'removed' => [],
+                'modified' => [],
+                'renamed' => [],
+                'conflicts' => [],
+                'deleted' => [],
+            ];
+        }
+
+        $pendingNonPhp = array_values(array_filter(
+            $this->conflictResolver->discover($projectDirectory)['paths'],
+            fn (string $relative): bool => $this->nonPhpFile($relative),
+        ));
+
+        if ($pendingNonPhp !== []) {
+            $nonPhpPreflightCollector = new FindingCollector;
+            $nonPhpPreflight = (new NonPhpFileMerger(null, $this->conflictResolver))->sync(
+                $projectDirectory,
+                $fromDirectory,
+                $toDirectory,
+                $nonPhpPreflightCollector,
+                true,
+            );
+
+            if ($nonPhpPreflight['conflicts'] !== []) {
+                $collector?->merge($nonPhpPreflightCollector->all());
+
+                return [
+                    'changed' => [],
+                    'added' => [],
+                    'removed' => [],
+                    'modified' => [],
+                    'renamed' => [],
+                    'conflicts' => $nonPhpPreflight['conflicts'],
+                    'deleted' => [],
+                ];
+            }
+        }
+
         // A partial snapshot is useful for config policies, but its missing
         // files do not mean that upstream deleted those files. Never run a
         // file classifier against one: it would manufacture removals and
         // additions from the intentionally sparse offline resources.
-        if (! $this->repository->isComplete($fromMajor) || ! $this->repository->isComplete($targetMajor)) {
+        if (! $snapshotsComplete) {
             $configChanges = $this->sync($projectDirectory.'/config', $targetMajor, $collector, $dryRun);
 
             if ($collector !== null) {
@@ -153,7 +229,8 @@ final class SkeletonStep
                     'resources/skeletons/MANIFEST.json',
                     0,
                     sprintf('Full Laravel %d skeleton synchronization was skipped because a snapshot is partial.', $targetMajor),
-                    'Refresh complete snapshots with bin/build-skeletons before applying file-level skeleton changes.'
+                    'Refresh complete snapshots with bin/build-skeletons before applying file-level skeleton changes.',
+                    requiresAction: true,
                 );
             }
 
@@ -233,7 +310,7 @@ final class SkeletonStep
             }
         }
 
-        $classification = $this->classifier->classify($fromDirectory, $toDirectory);
+        $classification ??= $this->classifier->classify($fromDirectory, $toDirectory);
         $changed = $modern['changed'];
         $conflicts = $modern['conflicts'];
         $deleted = $modern['deleted'];
@@ -285,6 +362,7 @@ final class SkeletonStep
                         0,
                         sprintf('Laravel %d added migration "%s" to the application skeleton.', $targetMajor, $relative),
                         'Review the migration and publish or adapt it manually; it was not copied because it may collide with an existing table.',
+                        requiresAction: true,
                     );
                 }
 
@@ -331,7 +409,8 @@ final class SkeletonStep
                     $relative,
                     0,
                     sprintf('The Laravel %d skeleton removed "%s", but the project still contains it.', $targetMajor, $relative),
-                    'Delete it only after confirming that your application no longer references or customizes it.'
+                    'Delete it only after confirming that your application no longer references or customizes it.',
+                    requiresAction: true,
                 );
             }
         }
@@ -423,6 +502,48 @@ final class SkeletonStep
                 continue;
             }
 
+            $resolution = $this->conflictResolver->inspect(
+                $projectDirectory,
+                $relative,
+                $fromMajor,
+                $targetMajor,
+                $ours,
+                $base,
+                $theirs,
+            );
+
+            if ($resolution['status'] === 'ready') {
+                $resolved = $resolution['content'];
+
+                if ($resolved !== null) {
+                    if ($resolved !== $ours) {
+                        $changed[] = $relative;
+
+                        if (! $dryRun) {
+                            $this->writeFile($oursPath, $resolved);
+                        }
+                    }
+                }
+
+                if (! $dryRun) {
+                    $this->conflictResolver->markApplied($projectDirectory, $relative, $resolved ?? $ours);
+                }
+
+                continue;
+            }
+
+            if ($resolution['status'] === 'applied') {
+                continue;
+            }
+
+            if ($resolution['status'] === 'blocked') {
+                $this->reportResolutionConflict($collector, $targetMajor, $relative, $resolution['reason'] ?? 'invalid resolution');
+                $changed[] = $relative;
+                $conflicts[] = $relative;
+
+                continue;
+            }
+
             if ($ours === $base) {
                 $merged = ['content' => $theirs, 'conflicted' => false];
             } else {
@@ -451,7 +572,16 @@ final class SkeletonStep
                 }
 
                 if (! $dryRun) {
-                    $this->writeFile($projectDirectory.'/.laravel-upgrade/merge/'.$relative.'.merged', $merged['content']);
+                    $this->conflictResolver->record(
+                        $projectDirectory,
+                        $relative,
+                        $fromMajor,
+                        $targetMajor,
+                        $ours,
+                        $base,
+                        $theirs,
+                        $merged['content'],
+                    );
                 }
 
                 continue;
@@ -608,7 +738,7 @@ final class SkeletonStep
             }
         }
 
-        $nonPhp = (new NonPhpFileMerger)->sync(
+        $nonPhp = (new NonPhpFileMerger(null, $this->conflictResolver))->sync(
             $projectDirectory,
             $fromDirectory,
             $toDirectory,
@@ -620,19 +750,20 @@ final class SkeletonStep
 
         $added = array_values(array_filter(
             $classification['added'],
-            fn (string $relative): bool => ! $this->nonPhpFile($relative),
+            fn (string $relative): bool => $this->reportableClassificationPath($relative),
         ));
         $removed = array_values(array_filter(
             $classification['removed'],
-            fn (string $relative): bool => ! $this->nonPhpFile($relative),
+            fn (string $relative): bool => $this->reportableClassificationPath($relative),
         ));
         $modified = array_values(array_filter(
             $classification['modified'],
-            fn (string $relative): bool => ! $this->nonPhpFile($relative),
+            fn (string $relative): bool => $this->reportableClassificationPath($relative),
         ));
         $renamed = array_filter(
             $classification['renamed'],
-            fn (string $new, string $old): bool => ! $this->nonPhpFile($old) && ! $this->nonPhpFile($new),
+            fn (string $new, string $old): bool => $this->reportableClassificationPath($old)
+                && $this->reportableClassificationPath($new),
             ARRAY_FILTER_USE_BOTH,
         );
 
@@ -652,6 +783,183 @@ final class SkeletonStep
         $path = $this->repository->path($targetMajor).'/config/'.$configName.'.php';
 
         return is_file($path) ? $path : null;
+    }
+
+    /**
+     * Validate pending generic resolutions before classification. Non-PHP files
+     * are handled by NonPhpFileMerger, which needs its own PHPUnit and managed
+     * .gitignore transforms while validating and applying inputs.
+     *
+     * @param  array{modified: list<string>}|null  $classification
+     * @return array{conflicts: list<string>}
+     */
+    private function preparePendingResolutions(
+        string $projectDirectory,
+        string $fromDirectory,
+        string $toDirectory,
+        int $fromMajor,
+        int $targetMajor,
+        ?FindingCollector $collector,
+        string $structure,
+        ?array $classification,
+    ): array {
+        $discovered = $this->conflictResolver->discover($projectDirectory);
+        $paths = array_values(array_filter(
+            $discovered['paths'],
+            fn (string $relative): bool => ! $this->nonPhpFile($relative),
+        ));
+        $nonPhpPaths = array_values(array_diff($discovered['paths'], $paths));
+        $blocked = $discovered['unsafe'];
+        $eligible = $classification === null
+            ? []
+            : $this->eligibleResolutionPaths($classification['modified'], $fromMajor, $targetMajor, $structure);
+
+        foreach ($paths as $relative) {
+            if ($this->conflictResolver->hasPendingArtifact($projectDirectory, $relative)
+                && (! is_file($projectDirectory.'/'.$relative)
+                    || is_link($projectDirectory.'/'.$relative)
+                    || ! is_readable($projectDirectory.'/'.$relative)
+                    || ! is_file($toDirectory.'/'.$relative)
+                    || is_link($toDirectory.'/'.$relative)
+                    || ! is_readable($toDirectory.'/'.$relative))) {
+                $this->reportResolutionConflict(
+                    $collector,
+                    $targetMajor,
+                    $relative,
+                    'the project or target file for the pending resolution is missing or unsafe',
+                );
+                $blocked[] = $relative;
+
+                continue;
+            }
+
+            $projectContents = $this->resolutionContents($projectDirectory.'/'.$relative);
+            $baseContents = $this->resolutionContents($fromDirectory.'/'.$relative);
+            $targetContents = $this->resolutionContents($toDirectory.'/'.$relative);
+            $resolution = $this->conflictResolver->inspect(
+                $projectDirectory,
+                $relative,
+                $fromMajor,
+                $targetMajor,
+                $projectContents,
+                $baseContents,
+                $targetContents,
+            );
+
+            if ($resolution['status'] === 'blocked') {
+                $this->reportResolutionConflict(
+                    $collector,
+                    $targetMajor,
+                    $relative,
+                    $resolution['reason'] ?? 'invalid resolution',
+                );
+                $blocked[] = $relative;
+
+                continue;
+            }
+
+            if ($resolution['status'] === 'ready' && ! in_array($relative, $eligible, true)) {
+                $this->reportResolutionConflict(
+                    $collector,
+                    $targetMajor,
+                    $relative,
+                    $classification === null
+                        ? 'resolution cannot be applied while snapshots are partial'
+                        : 'resolution path is not part of the allowed skeleton merge delta',
+                );
+                $blocked[] = $relative;
+            }
+        }
+
+        foreach ($discovered['unsafe'] as $unsafe) {
+            $this->reportResolutionConflict(
+                $collector,
+                $targetMajor,
+                $unsafe,
+                'unsafe resolution artifact path',
+            );
+        }
+
+        if ($blocked !== []) {
+            return ['conflicts' => array_values(array_unique($blocked))];
+        }
+
+        if (! $this->repository->isComplete($fromMajor) || ! $this->repository->isComplete($targetMajor)) {
+            $pendingNonPhpArtifacts = array_values(array_filter(
+                $nonPhpPaths,
+                fn (string $relative): bool => $this->conflictResolver->hasPendingArtifact($projectDirectory, $relative),
+            ));
+
+            foreach ($pendingNonPhpArtifacts as $relative) {
+                $this->reportResolutionConflict(
+                    $collector,
+                    $targetMajor,
+                    $relative,
+                    'resolution cannot be applied while snapshots are partial',
+                );
+            }
+
+            return ['conflicts' => array_values(array_unique($pendingNonPhpArtifacts))];
+        }
+
+        return ['conflicts' => []];
+    }
+
+    private function resolutionContents(string $path): string
+    {
+        if (! is_file($path) || is_link($path)) {
+            return '';
+        }
+
+        $contents = file_get_contents($path);
+
+        return is_string($contents) ? $contents : '';
+    }
+
+    /**
+     * Resolution artifacts are only accepted for paths the synchronizer would
+     * actually merge in this transition. This prevents a crafted artifact for
+     * an excluded application or environment file from bypassing its policy.
+     *
+     * @param  list<string>  $modified
+     * @return list<string>
+     */
+    private function eligibleResolutionPaths(
+        array $modified,
+        int $fromMajor,
+        int $targetMajor,
+        string $structure,
+    ): array {
+        $eligible = [];
+
+        foreach ($modified as $relative) {
+            if (str_starts_with($relative, 'config/')
+                || $this->excluded($relative)
+                || $this->isRoute($relative)
+                || $this->isMigration($relative)
+                || $this->structureOnly($targetMajor, $relative)
+                || ($structure === 'modern'
+                    && $fromMajor === 10
+                    && $targetMajor === 11
+                    && in_array($relative, [
+                        'bootstrap/app.php',
+                        'bootstrap/providers.php',
+                        'config/app.php',
+                        'app/Providers/AppServiceProvider.php',
+                        'app/Providers/RouteServiceProvider.php',
+                        'app/Http/Kernel.php',
+                        'app/Console/Kernel.php',
+                        'app/Exceptions/Handler.php',
+                        'tests/CreatesApplication.php',
+                        'tests/TestCase.php',
+                    ], true))) {
+                continue;
+            }
+
+            $eligible[] = $relative;
+        }
+
+        return $eligible;
     }
 
     /** @param list<string> $changed */
@@ -688,7 +996,8 @@ final class SkeletonStep
 
     private function excluded(string $relative): bool
     {
-        if ($relative === '.env' || $relative === '.env.example'
+        if (SkeletonPathPolicy::isRepositoryOnly($relative)
+            || $relative === '.env' || $relative === '.env.example'
             || $relative === 'composer.json' || $relative === 'composer.lock'
             || $relative === 'package-lock.json' || $this->nonPhpFile($relative)
             || str_starts_with($relative, 'app/')) {
@@ -705,6 +1014,11 @@ final class SkeletonStep
     private function nonPhpFile(string $relative): bool
     {
         return in_array($relative, self::NON_PHP_FILES, true);
+    }
+
+    private function reportableClassificationPath(string $relative): bool
+    {
+        return ! $this->nonPhpFile($relative) && ! SkeletonPathPolicy::isRepositoryOnly($relative);
     }
 
     private function reportSkeletonMigration(
@@ -726,7 +1040,38 @@ final class SkeletonStep
             sprintf('Laravel %d changed migration "%s" in the application skeleton.', $targetMajor, $relative),
             'Review the migration and publish or adapt it manually; it was not copied because it may '
                 .'create a table an existing migration already creates.',
+            requiresAction: true,
         );
+    }
+
+    private function reportResolutionConflict(
+        ?FindingCollector $collector,
+        int $targetMajor,
+        string $relative,
+        string $reason,
+    ): void {
+        $collector?->add(
+            'laravelUpgrade.skeletonMergeConflict',
+            Finding::SEVERITY_HIGH,
+            $targetMajor,
+            $relative,
+            0,
+            sprintf('Skeleton resolution for "%s" was not applied: %s.', $relative, $reason),
+            $this->resolutionAction($reason),
+        );
+    }
+
+    private function resolutionAction(string $reason): string
+    {
+        if ($reason === 'missing resolution artifact for provenance sidecar') {
+            return 'Preserve the sidecar, move it out of .laravel-upgrade/merge, confirm the project and snapshots, then rerun to generate a fresh artifact before continuing.';
+        }
+
+        if (str_contains($reason, 'conflict markers')) {
+            return 'Finish editing the resolution artifact, remove all conflict markers, and rerun continue.';
+        }
+
+        return 'Preserve the submitted artifact, move it and its .json provenance sidecar out of .laravel-upgrade/merge, confirm the project and snapshots, then rerun to generate a fresh artifact before continuing.';
     }
 
     private function reportStructurePreserved(
@@ -746,7 +1091,8 @@ final class SkeletonStep
                 $relative
             ),
             'Your existing structure keeps working. To adopt the new one, re-run with --structure=modern, '
-                .'which migrates the kernels, exception handler and providers together.'
+                .'which migrates the kernels, exception handler and providers together.',
+            requiresAction: true,
         );
     }
 
@@ -803,6 +1149,7 @@ final class SkeletonStep
             0,
             sprintf('The Laravel %d skeleton %s route file "%s".', $targetMajor, $change, $relative),
             'Review the route changes manually; route files are application code and were not modified automatically.',
+            requiresAction: true,
         );
     }
 

@@ -7,6 +7,7 @@ namespace MuhammadSadeeq\LaravelUpgradesRector\Tests\Upgrade\Console;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\Application;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\Command\AdviseCommand;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\Command\CodeCommand;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\Command\DepsCommand;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\Command\PostCommand;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\Command\SingleStepCommand;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\Command\SkeletonCommand;
@@ -77,7 +78,7 @@ final class EngineCommandTest extends TestCase
         self::assertFileDoesNotExist($this->directory.'/.laravel-upgrade/report.json');
     }
 
-    public function test_engine_commands_reject_multi_major_targets_and_accept_noop_targets(): void
+    public function test_mutating_engine_commands_reject_multi_major_and_same_major_targets(): void
     {
         $runtime = new RecordingSingleStepRuntime;
         $command = new CommandTester(new PostCommand($runtime));
@@ -90,13 +91,75 @@ final class EngineCommandTest extends TestCase
         self::assertSame([], $runtime->calls);
 
         file_put_contents($this->directory.'/composer.json', '{"require":{"laravel/framework":"^11.0"}}');
-        $noop = new CommandTester(new PostCommand($runtime));
 
-        self::assertSame(0, $noop->execute([
+        foreach ([CodeCommand::class, SkeletonCommand::class, PostCommand::class] as $commandClass) {
+            $sameMajorRuntime = new RecordingSingleStepRuntime;
+            $sameMajor = new CommandTester(new $commandClass($sameMajorRuntime));
+
+            self::assertSame(1, $sameMajor->execute([
+                'target-major' => '11',
+                '--working-dir' => $this->directory,
+            ]));
+            self::assertSame([], $sameMajorRuntime->calls);
+        }
+
+        $deps = new CommandTester(new DepsCommand);
+        self::assertSame(1, $deps->execute([
             'target-major' => '11',
             '--working-dir' => $this->directory,
         ]));
-        self::assertSame([], $runtime->calls);
+        self::assertStringContainsString('Already on Laravel 11', $deps->getDisplay());
+    }
+
+    public function test_verify_and_advise_run_for_adjacent_and_current_major_targets(): void
+    {
+        $runtime = new RecordingSingleStepRuntime;
+
+        foreach ([VerifyCommand::class, AdviseCommand::class] as $commandClass) {
+            $command = new CommandTester(new $commandClass($runtime));
+            self::assertSame(0, $command->execute([
+                'target-major' => '11',
+                '--working-dir' => $this->directory,
+                '--plan' => true,
+            ]));
+        }
+
+        file_put_contents($this->directory.'/composer.json', '{"require":{"laravel/framework":"^11.0"}}');
+
+        foreach ([VerifyCommand::class, AdviseCommand::class] as $commandClass) {
+            $command = new CommandTester(new $commandClass($runtime));
+            self::assertSame(0, $command->execute([
+                'target-major' => '11',
+                '--working-dir' => $this->directory,
+                '--plan' => true,
+            ]));
+        }
+
+        self::assertSame(['verify', 'advisories', 'verify', 'advisories'], array_column($runtime->calls, 'step'));
+        self::assertTrue($runtime->calls[2]['plan']->isNoOp());
+        self::assertTrue($runtime->calls[3]['plan']->isNoOp());
+    }
+
+    public function test_diagnostics_retain_adjacent_transition_guards_for_future_and_backward_targets(): void
+    {
+        foreach ([
+            ['version' => '^11.0', 'target' => '13'],
+            ['version' => '^12.0', 'target' => '11'],
+        ] as $case) {
+            file_put_contents($this->directory.'/composer.json', sprintf('{"require":{"laravel/framework":"%s"}}', $case['version']));
+
+            foreach ([VerifyCommand::class, AdviseCommand::class] as $commandClass) {
+                $runtime = new RecordingSingleStepRuntime;
+                $command = new CommandTester(new $commandClass($runtime));
+
+                self::assertSame(1, $command->execute([
+                    'target-major' => $case['target'],
+                    '--working-dir' => $this->directory,
+                    '--plan' => true,
+                ]));
+                self::assertSame([], $runtime->calls);
+            }
+        }
     }
 
     public function test_factory_runs_one_step_and_records_apply_report_but_plan_is_byte_neutral(): void
@@ -119,6 +182,27 @@ final class EngineCommandTest extends TestCase
 
         self::assertTrue($planResult->isSuccessful());
         self::assertSame($before, $this->snapshotFiles());
+    }
+
+    public function test_factory_runs_same_major_diagnostics_and_preserves_report_bounds(): void
+    {
+        file_put_contents($this->directory.'/composer.json', '{"require":{"laravel/framework":"^11.0"}}');
+        $runtime = $this->fixtureRuntime('verify', 'advisories');
+        $plan = new UpgradePlan(11, 11);
+
+        self::assertTrue($runtime->runStep('verify', $plan, $this->directory)->isSuccessful());
+        self::assertTrue($runtime->runStep('advisories', $plan, $this->directory)->isSuccessful());
+
+        $report = json_decode((string) file_get_contents($this->directory.'/.laravel-upgrade/report.json'), true);
+        self::assertIsArray($report);
+        $project = $report['project'] ?? null;
+        self::assertIsArray($project);
+        self::assertSame('11', $project['from'] ?? null);
+        self::assertSame('11', $project['to'] ?? null);
+        $steps = $report['steps'] ?? null;
+        self::assertIsArray($steps);
+        self::assertSame(['advisories', 'verify'], array_column($steps, 'name'));
+        self::assertSame(['11->11', '11->11'], array_column($steps, 'transition'));
     }
 
     public function test_factory_reuses_existing_report_history_and_validates_it_before_step_execution(): void

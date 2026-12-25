@@ -55,6 +55,7 @@ final class ReportCommandTest extends TestCase
         self::assertSame(1, $command->execute(['--working-dir' => $this->directory]));
 
         file_put_contents($this->directory.'/.laravel-upgrade/report.json', '{not-json');
+        $command = new CommandTester(new ReportCommand);
         self::assertSame(1, $command->execute(['--working-dir' => $this->directory]));
     }
 

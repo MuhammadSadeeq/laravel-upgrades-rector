@@ -6,12 +6,14 @@ namespace MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step;
 
 use Closure;
 use JsonException;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Advisory\ContractTodoScanner;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Advisory\FindingAnnotator;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Advisory\PhpStanConfigGenerator;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Advisory\ProjectAdvisor;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRequest;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRunner;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Project\ProjectConfigReader;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Report\Finding;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Report\FindingCollector;
 use RecursiveDirectoryIterator;
@@ -29,6 +31,8 @@ final class AdvisoryStep implements StepInterface
         private readonly ProcessRunner $processRunner,
         private readonly PhpStanConfigGenerator $configGenerator = new PhpStanConfigGenerator,
         ?callable $projectAdvisorFactory = null,
+        private readonly ProjectConfigReader $projectConfigReader = new ProjectConfigReader,
+        private readonly ContractTodoScanner $contractTodoScanner = new ContractTodoScanner,
     ) {
         if ($projectAdvisorFactory === null) {
             $this->projectAdvisorFactory = static fn (string $configDirectory, int $targetMajor): ProjectAdvisor => new ProjectAdvisor($configDirectory, $targetMajor);
@@ -149,7 +153,13 @@ final class AdvisoryStep implements StepInterface
             $advisor = ($this->projectAdvisorFactory)($context->workingDirectory.'/config', $context->toMajor());
 
             $advisor->scan($advisorCollector);
-            $collector = $this->mergeFindings($phpstanCollector->all(), $advisorCollector->all());
+            $contractCollector = new FindingCollector;
+            $this->contractTodoScanner->scan($context->workingDirectory, $context->toMajor(), $contractCollector);
+            $collector = $this->mergeFindings(
+                $phpstanCollector->all(),
+                $advisorCollector->all(),
+                $contractCollector->all(),
+            );
             $findings = $collector->all();
             $serializedFindings = array_map(
                 static fn (Finding $finding): array => $finding->toArray(),
@@ -173,6 +183,40 @@ final class AdvisoryStep implements StepInterface
                     exitCode: $this->processExitCode($process),
                 );
             }
+
+            // An explicitly narrowed PHPStan path list is a partial analysis:
+            // preserve prior transition findings outside those paths. The
+            // contract scanner still covers the whole project independently.
+            $transitionComplete = $context->option('phpstanPaths') === null;
+            $data['findingSnapshot'] = [
+                'complete' => true,
+                'sources' => [
+                    'phpstan' => [
+                        'scope' => 'transition',
+                        'complete' => $transitionComplete,
+                        'findings' => array_map(
+                            static fn (Finding $finding): array => $finding->toArray(),
+                            $phpstanCollector->all(),
+                        ),
+                    ],
+                    'projectAdvisor' => [
+                        'scope' => 'transition',
+                        'complete' => $transitionComplete,
+                        'findings' => array_map(
+                            static fn (Finding $finding): array => $finding->toArray(),
+                            $advisorCollector->all(),
+                        ),
+                    ],
+                    'contractTodo' => [
+                        'scope' => 'cumulative',
+                        'complete' => true,
+                        'findings' => array_map(
+                            static fn (Finding $finding): array => $finding->toArray(),
+                            $contractCollector->all(),
+                        ),
+                    ],
+                ],
+            ];
 
             if ($context->isPlanMode()) {
                 $data['annotation'] = ['status' => 'skipped', 'reason' => 'plan-mode'];
@@ -271,25 +315,15 @@ final class AdvisoryStep implements StepInterface
         $databaseDrivers = $this->stringListOption($context->option('databaseDrivers'));
         $databaseConfig = $this->readProjectFile($context->workingDirectory.'/config/database.php');
         $env = $this->readProjectFile($context->workingDirectory.'/.env');
+        $environment = $this->environmentValues($env);
 
         if ($databaseDrivers === [] && $databaseConfig !== null) {
-            $matched = preg_match_all(
-                '/[\'"]driver[\'"]\s*=>\s*(?:env\s*\([^,]+,\s*)?[\'"]([^\'"]+)[\'"]/i',
-                $databaseConfig,
-                $matches,
-            );
-
-            if ($matched !== false) {
-                $databaseDrivers = $this->uniqueStrings($matches[1]);
-            }
-
-            if (preg_match('/[\'"]default[\'"]\s*=>\s*env\s*\(\s*[\'"]DB_CONNECTION[\'"]\s*,\s*[\'"]([^\'"]+)[\'"]/i', $databaseConfig, $match) === 1) {
-                $databaseDrivers = $this->uniqueStrings(array_merge($databaseDrivers, [$match[1]]));
-            }
+            $database = $this->projectConfigReader->database($databaseConfig, $environment);
+            $databaseDrivers = $this->uniqueStrings($database['drivers']);
         }
 
-        if ($env !== null && preg_match('/^\s*DB_CONNECTION\s*=\s*["\']?([^\s"\']+)/im', $env, $match) === 1) {
-            $databaseDrivers = $this->uniqueStrings(array_merge($databaseDrivers, [$match[1]]));
+        if (isset($environment['DB_CONNECTION'])) {
+            $databaseDrivers = $this->uniqueStrings(array_merge($databaseDrivers, [$environment['DB_CONNECTION']]));
         }
 
         $queueDefault = $this->stringOption($context->option('queueDefault'));
@@ -454,13 +488,14 @@ final class AdvisoryStep implements StepInterface
     /**
      * @param  list<Finding>  $phpstan
      * @param  list<Finding>  $advisor
+     * @param  list<Finding>  $contract
      */
-    private function mergeFindings(array $phpstan, array $advisor): FindingCollector
+    private function mergeFindings(array $phpstan, array $advisor, array $contract = []): FindingCollector
     {
         $collector = new FindingCollector;
         $seen = [];
 
-        foreach (array_merge($phpstan, $advisor) as $finding) {
+        foreach (array_merge($phpstan, $advisor, $contract) as $finding) {
             $key = $finding->identity();
 
             if (isset($seen[$key])) {
@@ -788,6 +823,36 @@ final class AdvisoryStep implements StepInterface
         $contents = file_get_contents($path);
 
         return $contents === false ? null : $contents;
+    }
+
+    /** @return array<string, string> */
+    private function environmentValues(?string $contents): array
+    {
+        if ($contents === null) {
+            return [];
+        }
+
+        $values = [];
+
+        foreach (preg_split('/\R/', $contents) ?: [] as $line) {
+            if (preg_match('/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/', $line, $matches) !== 1) {
+                continue;
+            }
+
+            $value = trim($matches[2]);
+
+            if ($value !== '' && ($value[0] === '"' || $value[0] === "'")) {
+                $quote = $value[0];
+                $end = strrpos($value, $quote);
+                $value = $end !== false && $end > 0 ? substr($value, 1, $end - 1) : '';
+            } elseif (($comment = strpos($value, ' #')) !== false) {
+                $value = trim(substr($value, 0, $comment));
+            }
+
+            $values[$matches[1]] = $value;
+        }
+
+        return $values;
     }
 
     private function temporaryDirectory(): string

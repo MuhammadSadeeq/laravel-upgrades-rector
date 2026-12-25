@@ -72,6 +72,12 @@ final class PhpStanConfigGenerator
                 fn (string $driver): string => '            - '.$this->neonString($driver),
                 $databaseDrivers,
             ));
+        $serviceDrivers = $databaseDrivers === []
+            ? '[]'
+            : "\n".implode("\n", array_map(
+                fn (string $driver): string => '                - '.$this->neonString($driver),
+                $databaseDrivers,
+            ));
         $queue = $queueDefault === null ? 'null' : $this->neonString($queueDefault);
         $serialization = $sessionSerialization === null ? 'null' : $this->neonString($sessionSerialization);
         $localDisk = $localDiskRootConfigured ? 'true' : 'false';
@@ -83,6 +89,9 @@ services:
     afterCommitWithSyncQueueRule:
         arguments:
             queueDefault: {$queue}
+    mariaDbUuidColumnRule:
+        arguments:
+            databaseDrivers: {$serviceDrivers}
     errorFormatter.laravelUpgradeJson:
         class: MuhammadSadeeq\LaravelUpgradesRector\PHPStan\JsonErrorFormatter
         arguments:

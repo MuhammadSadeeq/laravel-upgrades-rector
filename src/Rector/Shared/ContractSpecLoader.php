@@ -8,7 +8,7 @@ use RuntimeException;
 
 /**
  * Loads the per-major contract addition lists from
- * resources/contracts/laravel-<major>.php (decision D4).
+ * resources/contracts/laravel-<major>.php.
  */
 final class ContractSpecLoader
 {

@@ -17,7 +17,8 @@ use PhpParser\Parser;
 use PhpParser\ParserFactory;
 
 /**
- * Reads the small, stable subset of Laravel config needed by the inspector.
+ * Reads the small, stable subset of Laravel database config needed by the
+ * advisory analysis.
  *
  * Config files are parsed as PHP syntax but never included or evaluated. Only
  * literal strings and the conventional env('KEY', 'default') form are
@@ -67,34 +68,6 @@ final class ProjectConfigReader
         }
 
         return ['drivers' => $drivers, 'default' => $default];
-    }
-
-    /**
-     * @param  array<string, string>  $environment
-     */
-    public function queueDefault(?string $contents, array $environment): ?string
-    {
-        return $this->configValue($contents, 'default', 'QUEUE_CONNECTION', $environment);
-    }
-
-    /**
-     * @param  array<string, string>  $environment
-     * @return array{driver: ?string, serialization: ?string}
-     */
-    public function session(?string $contents, array $environment): array
-    {
-        return [
-            'driver' => $this->configValue($contents, 'driver', 'SESSION_DRIVER', $environment),
-            'serialization' => $this->configValue($contents, 'serialization', 'SESSION_SERIALIZATION', $environment),
-        ];
-    }
-
-    /** @param array<string, string> $environment */
-    private function configValue(?string $contents, string $key, string $environmentKey, array $environment): ?string
-    {
-        $config = $this->parseReturnArray($contents);
-
-        return $config === null ? null : $this->resolve($this->value($config, $key), $environmentKey, $environment);
     }
 
     /** @param array<string, string> $environment */

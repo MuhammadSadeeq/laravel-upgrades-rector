@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step;
 
 use JsonException;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\ComposerProcessAdapter;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\BinaryResolver;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRequest;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessResult;
@@ -131,7 +132,7 @@ final class PreflightStep implements StepInterface
 
         try {
             $validation = $this->processRunner->run(new ProcessRequest(
-                [$composerBinary, 'validate', '--strict', '--no-check-lock'],
+                [$composerBinary, ...ComposerProcessAdapter::validateArguments(checkLock: false)],
                 $context->workingDirectory,
             ));
         } catch (Throwable $exception) {
@@ -177,6 +178,7 @@ final class PreflightStep implements StepInterface
                 'php' => $actualPhpVersion,
                 'composer' => $version,
                 'checkedExtensions' => $requiredExtensions,
+                'composerValidate' => $this->processData($validation),
             ],
         );
     }
@@ -288,8 +290,10 @@ final class PreflightStep implements StepInterface
         if (is_file($environmentFile)) {
             $environment = file_get_contents($environmentFile);
 
-            if ($environment !== false && preg_match('/^\s*DB_CONNECTION\s*=\s*(["\']?)sqlite\1\s*$/mi', $environment) === 1) {
-                return true;
+            if ($environment !== false && preg_match('/^\s*DB_CONNECTION\s*=\s*(["\']?)(sqlite|mysql|mariadb|pgsql|sqlsrv)\1\s*$/mi', $environment, $matches) === 1) {
+                // The stock config/database.php always defines an sqlite
+                // connection, so a selected server database takes precedence.
+                return strtolower($matches[2]) === 'sqlite';
             }
         }
 
@@ -399,7 +403,9 @@ final class PreflightStep implements StepInterface
                 $path = substr($path, 2);
             }
 
-            if ($path === '.laravel-upgrade' || str_starts_with($path, '.laravel-upgrade/')) {
+            // Porcelain paths are relative to the repository root, and the
+            // project may sit below it.
+            if (preg_match('#(^|/)\.laravel-upgrade(/|$)#', $path) === 1) {
                 continue;
             }
 

@@ -29,7 +29,7 @@ final class SkeletonBuilder
         10 => ['tag' => 'v10.3.3', 'commit' => 'd3287461e15862d1c7a8f10925988b4f1640d92b'],
         11 => ['tag' => 'v11.6.1', 'commit' => 'e417ebc95d76da3cbee761f0d2b77aebdf52cdc9'],
         12 => ['tag' => 'v12.12.2', 'commit' => '945f4e5a9fd3695dc0ee512f497c650fb82cfbb8'],
-        13 => ['tag' => 'v13.10.1', 'commit' => '5aad4ddf34d5e21dfe6b4c07eeac67d5bd5e08b0'],
+        13 => ['tag' => 'v13.11.0', 'commit' => '06d016a364a37430eec9cbc52209adce3d7667ce'],
     ];
 
     /** @var Closure(list<string>, int): string */
@@ -52,15 +52,21 @@ final class SkeletonBuilder
         ?Closure $rename = null,
         ?Closure $clock = null,
     ) {
-        $this->processRunner = $processRunner ?? static function (array $arguments, int $timeout): string {
-            $process = new Process($arguments);
-            $process->setTimeout($timeout);
-            $process->mustRun();
-
-            return $process->getOutput();
-        };
+        $this->processRunner = $processRunner ?? self::runProcess(...);
         $this->rename = $rename ?? static fn (string $from, string $to): bool => rename($from, $to);
         $this->clock = $clock ?? static fn (): string => gmdate(DATE_ATOM);
+    }
+
+    /**
+     * @param  list<string>  $arguments
+     */
+    private static function runProcess(array $arguments, int $timeout): string
+    {
+        $process = new Process($arguments);
+        $process->setTimeout($timeout);
+        $process->mustRun();
+
+        return $process->getOutput();
     }
 
     /**

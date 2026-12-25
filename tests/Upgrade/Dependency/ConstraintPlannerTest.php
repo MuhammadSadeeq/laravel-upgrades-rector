@@ -7,6 +7,8 @@ namespace MuhammadSadeeq\LaravelUpgradesRector\Tests\Upgrade\Dependency;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\CompatibilityMatrix;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\ConstraintPlanner;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\DependencyDecision;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\IlluminateCompatibilityMap;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class ConstraintPlannerTest extends TestCase
@@ -87,11 +89,212 @@ final class ConstraintPlannerTest extends TestCase
         self::assertNull($decision->proposed);
     }
 
+    public function test_spatie_shaped_library_manifest_plans_first_party_illuminate_components(): void
+    {
+        $manifest = [
+            'require' => [
+                'illuminate/auth' => '^12.0',
+                'illuminate/container' => '^12.0',
+                'illuminate/contracts' => '^12.0',
+                'illuminate/database' => '^12.0',
+            ],
+        ];
+
+        self::assertSame('widen', $this->planner->effectiveConstraintPolicy($manifest));
+        $decisions = $this->byName($this->planner->planAll(13, $manifest, []));
+
+        foreach (['illuminate/auth', 'illuminate/container', 'illuminate/contracts', 'illuminate/database'] as $package) {
+            self::assertArrayHasKey($package, $decisions);
+            self::assertSame(DependencyDecision::ACTION_BUMP, $decisions[$package]->action);
+            self::assertSame('^12.0 || ^13.0', $decisions[$package]->proposed);
+        }
+    }
+
+    public function test_library_auto_widen_is_idempotent_after_the_proposed_diff_is_applied(): void
+    {
+        $manifest = [
+            'type' => 'library',
+            'require' => ['illuminate/support' => '^12.0'],
+        ];
+        $first = $this->byName($this->planner->planAll(13, $manifest, []))['illuminate/support'];
+
+        self::assertSame('widen', $this->planner->effectiveConstraintPolicy($manifest));
+        self::assertSame('^12.0 || ^13.0', $first->proposed);
+
+        $manifest['require']['illuminate/support'] = $first->proposed;
+        $second = $this->byName($this->planner->planAll(13, $manifest, []))['illuminate/support'];
+
+        self::assertSame(DependencyDecision::ACTION_KEEP, $second->action);
+        self::assertNull($second->proposed);
+    }
+
+    public function test_explicit_replace_overrides_library_auto_widen(): void
+    {
+        $manifest = [
+            'type' => 'library',
+            'require' => ['illuminate/database' => '^12.0'],
+        ];
+
+        $decision = $this->byName($this->planner->planAll(13, $manifest, [], 'replace'))['illuminate/database'];
+
+        self::assertSame(DependencyDecision::ACTION_BUMP, $decision->action);
+        self::assertSame('^13.0', $decision->proposed);
+        self::assertSame('replace', $this->planner->effectiveConstraintPolicy($manifest, 'replace'));
+    }
+
+    public function test_explicit_project_manifest_keeps_replace_as_the_default(): void
+    {
+        $manifest = [
+            'type' => 'project',
+            'require' => ['illuminate/contracts' => '^12.0'],
+        ];
+
+        $decision = $this->byName($this->planner->planAll(13, $manifest, []))['illuminate/contracts'];
+
+        self::assertSame('replace', $this->planner->effectiveConstraintPolicy($manifest));
+        self::assertSame(DependencyDecision::ACTION_BUMP, $decision->action);
+        self::assertSame('^13.0', $decision->proposed);
+    }
+
+    public function test_explicit_widen_applies_to_an_application_manifest(): void
+    {
+        $manifest = [
+            'type' => 'project',
+            'require' => ['illuminate/contracts' => '^12.0'],
+        ];
+
+        $decision = $this->byName($this->planner->planAll(13, $manifest, [], 'widen'))['illuminate/contracts'];
+
+        self::assertSame(DependencyDecision::ACTION_BUMP, $decision->action);
+        self::assertSame('^12.0 || ^13.0', $decision->proposed);
+    }
+
+    public function test_widen_normalizes_single_pipe_and_deduplicates_existing_branches(): void
+    {
+        $manifest = [
+            'type' => 'library',
+            'require' => ['illuminate/contracts' => '^12.0|^12.0'],
+        ];
+
+        $decision = $this->byName($this->planner->planAll(13, $manifest, []))['illuminate/contracts'];
+
+        self::assertSame('^12.0 || ^13.0', $decision->proposed);
+    }
+
+    public function test_malformed_library_constraint_is_flagged_instead_of_widened(): void
+    {
+        $decision = $this->byName($this->planner->planAll(13, [
+            'type' => 'library',
+            'require' => ['illuminate/contracts' => 'not-a-constraint'],
+        ], []))['illuminate/contracts'];
+
+        self::assertSame(DependencyDecision::ACTION_UNKNOWN, $decision->action);
+        self::assertNull($decision->proposed);
+        self::assertStringContainsString('malformed Composer constraint', $decision->reason);
+    }
+
+    public function test_malformed_constraint_is_also_flagged_under_explicit_replace(): void
+    {
+        $decision = $this->byName($this->planner->planAll(13, [
+            'type' => 'project',
+            'require' => ['illuminate/contracts' => 'not-a-constraint'],
+        ], [], 'replace'))['illuminate/contracts'];
+
+        self::assertSame(DependencyDecision::ACTION_UNKNOWN, $decision->action);
+        self::assertNull($decision->proposed);
+    }
+
+    #[DataProvider('illuminateMajorProvider')]
+    public function test_illuminate_map_matches_every_framework_replace_component(int $major): void
+    {
+        $lockPath = dirname(__DIR__, 3).sprintf('/tests/env/laravel-%d/composer.lock', $major);
+        self::assertFileExists($lockPath);
+        $lock = self::decodeObjectFile($lockPath);
+
+        $packages = $lock['packages'] ?? null;
+
+        if (! is_array($packages)) {
+            self::fail('The Laravel lock fixture must contain a packages array.');
+        }
+
+        $framework = null;
+
+        foreach ($packages as $package) {
+            if (is_array($package) && ($package['name'] ?? null) === 'laravel/framework') {
+                $framework = $package;
+
+                break;
+            }
+        }
+
+        self::assertIsArray($framework);
+        self::assertIsArray($framework['replace'] ?? null);
+        $replace = $framework['replace'];
+        $expected = array_values(array_filter(
+            array_keys($replace),
+            static fn (mixed $package): bool => is_string($package) && str_starts_with($package, 'illuminate/'),
+        ));
+
+        self::assertSame($expected, IlluminateCompatibilityMap::packagesForMajor($major));
+    }
+
+    /** @return iterable<string, array{int}> */
+    public static function illuminateMajorProvider(): iterable
+    {
+        yield 'Laravel 11' => [11];
+        yield 'Laravel 12' => [12];
+        yield 'Laravel 13' => [13];
+    }
+
+    /** @return array<string, mixed> */
+    private static function decodeObjectFile(string $path): array
+    {
+        $decoded = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+
+        if (! is_array($decoded)) {
+            throw new \RuntimeException('The Laravel lock fixture must decode to an object.');
+        }
+
+        $object = [];
+
+        foreach ($decoded as $key => $value) {
+            if (! is_string($key)) {
+                throw new \RuntimeException('The Laravel lock fixture must use string keys.');
+            }
+
+            $object[$key] = $value;
+        }
+
+        return $object;
+    }
+
+    public function test_illuminate_map_matches_real_framework_replace_components(): void
+    {
+        $manifest = [
+            'type' => 'project',
+            'require' => [
+                'illuminate/image' => '^12.0',
+                'illuminate/json-schema' => '^12.0',
+                'illuminate/macroable' => '^12.0',
+                'illuminate/reflection' => '^12.0',
+                'illuminate/foundation' => '^12.0',
+            ],
+        ];
+        $decisions = $this->byName($this->planner->planAll(13, $manifest, []));
+
+        foreach (['illuminate/image', 'illuminate/json-schema', 'illuminate/macroable', 'illuminate/reflection'] as $package) {
+            self::assertSame(DependencyDecision::ACTION_BUMP, $decisions[$package]->action);
+            self::assertSame('^13.0', $decisions[$package]->proposed);
+        }
+
+        self::assertSame(DependencyDecision::ACTION_UNKNOWN, $decisions['illuminate/foundation']->action);
+    }
+
     public function test_decision_records_the_authoritative_locked_version_for_guide_analysis(): void
     {
         $decision = $this->byName($this->planner->planAll(
             11,
-            ['require' => ['livewire/livewire' => '^2.0']],
+            ['type' => 'project', 'require' => ['livewire/livewire' => '^2.0']],
             ['livewire/livewire' => ['name' => 'livewire/livewire', 'version' => 'v2.12.0']],
         ))['livewire/livewire'];
 
@@ -105,12 +308,12 @@ final class ConstraintPlannerTest extends TestCase
     {
         $lockDecision = $this->byName($this->planner->planAll(
             11,
-            ['require' => ['livewire/livewire' => '^2.0']],
+            ['type' => 'project', 'require' => ['livewire/livewire' => '^2.0']],
             ['livewire/livewire' => ['name' => 'livewire/livewire', 'version' => 'v2.12.0', '_source' => 'lock']],
         ))['livewire/livewire'];
         $installedDecision = $this->byName($this->planner->planAll(
             11,
-            ['require' => ['livewire/livewire' => '^2.0']],
+            ['type' => 'project', 'require' => ['livewire/livewire' => '^2.0']],
             ['livewire/livewire' => ['name' => 'livewire/livewire', 'version' => 'v2.12.0', '_source' => 'installed']],
         ))['livewire/livewire'];
 
@@ -122,6 +325,7 @@ final class ConstraintPlannerTest extends TestCase
     public function test_require_dev_package_is_bumped_in_section(): void
     {
         $manifest = [
+            'type' => 'project',
             'require' => ['laravel/framework' => '^10.10'],
             'require-dev' => ['pestphp/pest' => '^1.22'],
         ];
@@ -182,7 +386,7 @@ final class ConstraintPlannerTest extends TestCase
 
     private function decisionFor(string $package, string $constraint, int $targetMajor): DependencyDecision
     {
-        $manifest = ['require' => [$package => $constraint]];
+        $manifest = ['type' => 'project', 'require' => [$package => $constraint]];
 
         foreach ($this->planner->planAll($targetMajor, $manifest, []) as $decision) {
             if ($decision->package === $package) {

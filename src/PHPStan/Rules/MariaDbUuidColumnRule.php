@@ -14,14 +14,19 @@ use PHPStan\Type\ObjectType;
 
 /**
  * Laravel 11: the MariaDB driver creates native UUID columns for uuid().
- * Flags uuid() calls on Blueprint receivers when the project may use MariaDB,
- * since the generated column type differs from MySQL.
+ * Flags uuid() calls on Blueprint receivers when the configured database
+ * drivers include MariaDB, since the generated column type differs from MySQL.
  */
 /**
  * @implements Rule<MethodCall>
  */
 final class MariaDbUuidColumnRule implements Rule
 {
+    /**
+     * @param  list<string>  $databaseDrivers
+     */
+    public function __construct(private readonly array $databaseDrivers = []) {}
+
     public function getNodeType(): string
     {
         return MethodCall::class;
@@ -39,12 +44,27 @@ final class MariaDbUuidColumnRule implements Rule
             return [];
         }
 
+        if (! $this->usesMariaDb()) {
+            return [];
+        }
+
         return [
             RuleErrorBuilder::message(
                 'The new MariaDB driver creates native UUID columns for uuid(); the column type differs from MySQL.'
             )->identifier('laravelUpgrade.mariaDbUuidColumn')
-                ->tip('Use char(36) instead if you switch to the mariadb driver and need the previous behaviour.')
+                ->tip('Use char(36) instead when using the mariadb driver and needing the previous behaviour.')
                 ->build(),
         ];
+    }
+
+    private function usesMariaDb(): bool
+    {
+        foreach ($this->databaseDrivers as $driver) {
+            if (is_string($driver) && strtolower(trim($driver)) === 'mariadb') {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

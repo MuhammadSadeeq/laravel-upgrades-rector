@@ -62,7 +62,7 @@ final class DeleteJoinOrderLimitRule implements Rule
         if ($hasJoin && $hasOrderOrLimit) {
             return [
                 RuleErrorBuilder::message(
-                    'DELETE with JOIN and ORDER BY/LIMIT is not supported by MySQL/MariaDB.'
+                    'DELETE with JOIN and ORDER BY/LIMIT is not supported by MySQL, or by MariaDB before 11.8.1.'
                 )->identifier('laravelUpgrade.deleteJoinOrderLimit')
                     ->tip('Use a subquery to select IDs first, then delete those IDs.')
                     ->build(),

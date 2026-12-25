@@ -1,0 +1,40 @@
+# Keep development files out of Composer dist archives. Every pattern starts
+# with "/": the skeletons under resources/ ship files with the same names.
+
+/.github                            export-ignore
+/.gitattributes                     export-ignore
+/.gitignore                         export-ignore
+/.phpactor.json                     export-ignore
+/CONTRIBUTING.md                    export-ignore
+/docs                               export-ignore
+/phpstan.neon                       export-ignore
+/phpunit.xml                        export-ignore
+/pint.json                          export-ignore
+/tests                              export-ignore
+
+# Maintainer-only scripts and the guide snapshots they compare against.
+/bin/build-compat-matrix            export-ignore
+/bin/build-skeletons                export-ignore
+/bin/check-guide-drift              export-ignore
+/bin/check-release                  export-ignore
+/bin/check-support-policy           export-ignore
+/bin/dev                            export-ignore
+/bin/e2e                            export-ignore
+/bin/e2e-chain                      export-ignore
+/bin/validate-compat-matrix-artifact export-ignore
+/resources/guides                   export-ignore
+
+# Classes used only by the maintainer scripts above.
+/src/Release                        export-ignore
+/src/Upgrade/E2E                    export-ignore
+/src/Upgrade/GuideDrift             export-ignore
+/src/Upgrade/Dependency/CompatibilityMatrixArtifactValidator.php export-ignore
+/src/Upgrade/Dependency/CompatibilityMatrixBuilder.php           export-ignore
+/src/Upgrade/Dependency/FixturePackagistTransport.php            export-ignore
+/src/Upgrade/Dependency/PackagistClient.php                      export-ignore
+/src/Upgrade/Skeleton/SkeletonBuilder.php                        export-ignore
+
+# Files of the laravel/laravel repository that are never copied to applications.
+/resources/skeletons/*/.npmrc       export-ignore
+/resources/skeletons/*/AGENTS.md    export-ignore
+/resources/skeletons/*/CLAUDE.md    export-ignore

@@ -72,7 +72,7 @@ final class CommitStepTest extends TestCase
         self::assertIsArray($canonical);
         $reportSteps = $canonical['steps'] ?? null;
         self::assertIsArray($reportSteps);
-        $lastStep = $reportSteps[array_key_last($reportSteps)] ?? null;
+        $lastStep = end($reportSteps);
         self::assertIsArray($lastStep);
         self::assertSame('commit', $lastStep['name'] ?? null);
         $checkpoint = null;

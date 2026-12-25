@@ -61,6 +61,14 @@ if (! is_string($repoRoot)) {
     exit(1);
 }
 
+// The legacy Laravel 10/11 fixture graph is intentionally resolved with
+// Composer's advisory blocking disabled. Avoid an audit request as well; the
+// harness exercises application upgrades, not Composer's advisory service.
+putenv('COMPOSER_NO_AUDIT=1');
+$_ENV['COMPOSER_NO_AUDIT'] = '1';
+putenv('COMPOSER_NO_BLOCKING=1');
+$_ENV['COMPOSER_NO_BLOCKING'] = '1';
+
 $failures = [];
 $activeProcess = null;
 
@@ -1176,13 +1184,18 @@ function assertStateOptions(array $state, string $composerProxy, string $structu
         'noInstall' => false,
         'noInteraction' => true,
         'structure' => $structure,
-        'constraintPolicy' => 'replace',
     ];
 
     foreach ($expectedOptions as $key => $expected) {
         if (($state['options'][$key] ?? null) !== $expected) {
             throw new RuntimeException(sprintf('state.json option %s is not persisted as expected', $key));
         }
+    }
+
+    // Without --constraint-policy the policy is derived from the project type
+    // on every run, so the journal must not pin one the user never chose.
+    if (($state['options']['constraintPolicy'] ?? null) !== null) {
+        throw new RuntimeException('state.json pins a constraintPolicy that was not requested');
     }
 }
 
@@ -1625,11 +1638,6 @@ $sourceVersion = sourceSkeletonVersion($from);
 
 echo "Creating Laravel {$sourceVersion} skeleton at {$app}...\n";
 
-// Composer >= 2.10 blocks Laravel 10/11 resolution through security advisories;
-// disable before any composer command runs.
-putenv('COMPOSER_POLICY_ADVISORIES_BLOCK=false');
-$_ENV['COMPOSER_POLICY_ADVISORIES_BLOCK'] = 'false';
-
 try {
     run(sprintf(
         'composer create-project laravel/laravel %s %s --no-scripts --no-interaction --prefer-dist',
@@ -1650,8 +1658,6 @@ if ($createExit !== 0 || ! is_file($app.'/artisan')) {
 
 // Ensure vendor dependencies are installed (--no-scripts may skip autoload).
 if (! is_file($app.'/vendor/autoload.php')) {
-    putenv('COMPOSER_POLICY_ADVISORIES_BLOCK=false');
-    $_ENV['COMPOSER_POLICY_ADVISORIES_BLOCK'] = 'false';
     run('composer update --no-interaction --no-progress', $app, $updExit, 1800);
 
     if ($updExit !== 0) {
@@ -1659,15 +1665,6 @@ if (! is_file($app.'/vendor/autoload.php')) {
 
         exit(1);
     }
-}
-
-// Disable advisory blocking for subsequent dependency changes.
-run('composer config policy.advisories.block false', $app, $policyExit);
-
-if ($policyExit !== 0) {
-    fwrite(STDERR, "Could not disable Composer advisory blocking.\n");
-
-    exit(1);
 }
 
 // --no-scripts skipped the env setup: provide .env and an application key.
@@ -1764,7 +1761,7 @@ if ($repoExit !== 0) {
 // transitive require-dev dependency of a path package. Install it explicitly
 // so the real advisory engine runs in this app instead of being skipped.
 run(
-    'composer require --dev muhammadsadeeq/laravel-upgrades-rector:"*@dev" phpstan/phpstan:"^2.1" --no-interaction --no-progress',
+    'composer require --dev muhammadsadeeq/laravel-upgrades-rector:"*@dev" phpstan/phpstan:"^2.1" -W --no-interaction --no-progress',
     $app,
     $packageExit,
     1800,

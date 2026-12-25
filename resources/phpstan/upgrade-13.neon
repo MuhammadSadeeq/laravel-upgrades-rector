@@ -49,3 +49,9 @@ services:
     -
         class: MuhammadSadeeq\LaravelUpgradesRector\PHPStan\Rules\ArrayFirstLastPolyfillRule
         tags: [phpstan.rules.rule]
+    -
+        class: MuhammadSadeeq\LaravelUpgradesRector\PHPStan\Rules\NestedWhereGlobalScopeRemovalRule
+        tags: [phpstan.rules.rule]
+    -
+        class: MuhammadSadeeq\LaravelUpgradesRector\PHPStan\Rules\LocalScopeRemovesGlobalScopeRule
+        tags: [phpstan.rules.rule]

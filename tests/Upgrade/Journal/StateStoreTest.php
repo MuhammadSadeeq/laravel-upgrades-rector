@@ -135,6 +135,125 @@ final class StateStoreTest extends TestCase
         self::assertSame($plan->canonicalSteps(), $plan->stepsForTransition(12));
     }
 
+    public function test_from_step_is_bound_to_the_original_first_transition(): void
+    {
+        $plan = new UpgradePlan(10, 12, false, 'code');
+        $store = new StateStore($this->workingDirectory);
+        $state = $store->start($plan, 'run-1');
+
+        self::assertSame('10->11', $state['fromStepTransition'] ?? null);
+        self::assertSame('10->11', $store->originalFirstTransition($state));
+
+        foreach ($plan->stepsForTransition(11) as $step) {
+            $state = $store->recordCompletedStep($plan, $step);
+        }
+
+        self::assertSame('11->12', $state['currentTransition'] ?? null);
+        self::assertSame('10->11', $state['fromStepTransition'] ?? null);
+
+        // A schema-v1 journal created before the explicit binding metadata
+        // remains recoverable when its completed-step keys identify the first
+        // transition.
+        unset($state['fromStepTransition']);
+        file_put_contents($store->path(), json_encode($state, JSON_THROW_ON_ERROR));
+        $legacyState = $store->load();
+        self::assertIsArray($legacyState);
+        self::assertSame('10->11', $store->originalFirstTransition($legacyState));
+    }
+
+    public function test_active_journal_rejects_a_changed_step_selection(): void
+    {
+        $store = new StateStore($this->workingDirectory);
+        $store->start(new UpgradePlan(10, 11, false, 'code', 'commit'), 'run-1');
+        $before = file_get_contents($store->path());
+        self::assertIsString($before);
+
+        try {
+            $store->start(new UpgradePlan(10, 11, false, 'code'), 'run-2', ['noTests' => true]);
+            self::fail('A changed step selection must be rejected.');
+        } catch (StateConflictException) {
+            // The journal must remain exactly as it was before the rejected
+            // attempt, including operational options.
+        }
+
+        self::assertSame($before, file_get_contents($store->path()));
+    }
+
+    public function test_record_completed_step_rejects_an_incompatible_selection_before_mutation(): void
+    {
+        $store = new StateStore($this->workingDirectory);
+        $store->start(new UpgradePlan(10, 11, false, 'code', 'commit'), 'run-1');
+        $before = file_get_contents($store->path());
+        self::assertIsString($before);
+
+        try {
+            $store->recordCompletedStep(new UpgradePlan(10, 11, false, 'code'), 'preflight');
+            self::fail('An incompatible step selection must be rejected.');
+        } catch (StateConflictException) {
+            // The journal must remain byte-for-byte unchanged.
+        }
+
+        self::assertSame($before, file_get_contents($store->path()));
+    }
+
+    public function test_record_skipped_step_rejects_an_incompatible_selection_before_mutation(): void
+    {
+        $store = new StateStore($this->workingDirectory);
+        $store->start(new UpgradePlan(10, 11, false, 'code', 'commit'), 'run-1');
+        $before = file_get_contents($store->path());
+        self::assertIsString($before);
+
+        try {
+            $store->recordSkippedStep(new UpgradePlan(10, 11, false, 'code'), 'preflight');
+            self::fail('An incompatible step selection must be rejected.');
+        } catch (StateConflictException) {
+            // The journal must remain byte-for-byte unchanged.
+        }
+
+        self::assertSame($before, file_get_contents($store->path()));
+    }
+
+    public function test_record_failed_step_rejects_an_incompatible_selection_before_mutation(): void
+    {
+        $store = new StateStore($this->workingDirectory);
+        $store->start(new UpgradePlan(10, 11, false, 'code', 'commit'), 'run-1');
+        $before = file_get_contents($store->path());
+        self::assertIsString($before);
+
+        try {
+            $store->recordFailedStep(new UpgradePlan(10, 11, false, 'code'), 'preflight', 'unexpected failure');
+            self::fail('An incompatible step selection must be rejected.');
+        } catch (StateConflictException) {
+            // The journal must remain byte-for-byte unchanged.
+        }
+
+        self::assertSame($before, file_get_contents($store->path()));
+    }
+
+    public function test_empty_skip_step_string_matches_upgrade_plan_normalization(): void
+    {
+        $store = new StateStore($this->workingDirectory);
+        $state = $store->start(new UpgradePlan(10, 11), 'run-1', ['skipSteps' => '']);
+
+        $options = $state['options'] ?? null;
+        self::assertIsArray($options);
+        self::assertSame([], $options['skipSteps'] ?? null);
+    }
+
+    public function test_reordered_equivalent_skip_steps_are_compatible(): void
+    {
+        $store = new StateStore($this->workingDirectory);
+        $store->start(new UpgradePlan(10, 11, false, null, 'commit,post'), 'run-1');
+
+        $state = $store->start(
+            new UpgradePlan(10, 11, false, null, 'post,commit'),
+            'run-2',
+            ['skipSteps' => ['post', 'commit']],
+        );
+
+        self::assertSame('running', $state['status']);
+    }
+
     public function test_corrupt_state_is_not_accepted(): void
     {
         mkdir(dirname((new StateStore($this->workingDirectory))->path()), 0777, true);
@@ -144,6 +263,35 @@ final class StateStoreTest extends TestCase
 
         $this->expectException(RuntimeException::class);
         (new StateStore($this->workingDirectory))->start(new UpgradePlan(10, 11));
+    }
+
+    public function test_legacy_failed_state_without_failed_step_files_remains_resumable(): void
+    {
+        $plan = new UpgradePlan(10, 11);
+        $store = new StateStore($this->workingDirectory);
+        $state = $store->start($plan, 'run-1');
+        $state['status'] = StateStore::STATUS_FAILED;
+        $state['failedStep'] = 'dependencies';
+        $state['failureMessage'] = 'solver failed';
+        unset($state['failedStepChangedFiles']);
+        file_put_contents($store->path(), json_encode($state, JSON_THROW_ON_ERROR));
+
+        self::assertIsArray($store->load());
+        $resumed = $store->recordFailedStep($plan, 'dependencies', 'solver failed again', ['composer.json']);
+        self::assertSame(['composer.json'], $resumed['failedStepChangedFiles'] ?? null);
+    }
+
+    public function test_malformed_failed_step_files_make_the_journal_unusable(): void
+    {
+        $plan = new UpgradePlan(10, 11);
+        $store = new StateStore($this->workingDirectory);
+        $state = $store->start($plan, 'run-1');
+        $state['failedStepChangedFiles'] = ['composer.json' => true];
+        file_put_contents($store->path(), json_encode($state, JSON_THROW_ON_ERROR));
+
+        self::assertNull($store->load());
+        $this->expectException(RuntimeException::class);
+        $store->start($plan);
     }
 
     public function test_state_is_valid_json_with_no_leftover_atomic_temporary_file(): void

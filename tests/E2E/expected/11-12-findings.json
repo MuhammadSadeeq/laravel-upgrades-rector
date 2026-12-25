@@ -76,6 +76,14 @@
         "file": "app/Http/Controllers/UploadController.php"
     },
     {
+        "ruleId": "laravelUpgrade.imageRuleExcludesSvg",
+        "file": "app/Http/Requests/AvatarRequest.php"
+    },
+    {
+        "ruleId": "laravelUpgrade.imageRuleExcludesSvg",
+        "file": "app/Http/Requests/UploadRequest.php"
+    },
+    {
         "ruleId": "laravelUpgrade.laravelInstallerCheck",
         "file": "composer.json"
     },
@@ -108,19 +116,19 @@
         "file": "tailwind.config.js"
     },
     {
+        "ruleId": "laravelUpgrade.skeletonStructurePreserved",
+        "file": "bootstrap/app.php"
+    },
+    {
+        "ruleId": "laravelUpgrade.skeletonStructurePreserved",
+        "file": "bootstrap/providers.php"
+    },
+    {
         "ruleId": "laravelUpgrade.sqliteConnection",
         "file": ".env"
     },
     {
         "ruleId": "laravelUpgrade.sqliteConnection",
         "file": "config/database.php"
-    },
-    {
-        "ruleId": "laravelUpgrade.verify.duplicate-route-name",
-        "file": "routes"
-    },
-    {
-        "ruleId": "variable.undefined",
-        "file": "routes/console.php"
     }
 ]

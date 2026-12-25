@@ -1,0 +1,1091 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\E2E\ChangedClassScanner;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\E2E\E2eApplicationDirectoryAllocator;
+use PhpParser\Node;
+use PhpParser\Node\Expr\Array_;
+use PhpParser\Node\Expr\ClassConstFetch;
+use PhpParser\Node\Identifier;
+use PhpParser\Node\Name;
+use PhpParser\Node\Scalar\String_;
+use PhpParser\Node\Stmt\Class_;
+use PhpParser\Node\Stmt\Property;
+use PhpParser\NodeFinder;
+use PhpParser\NodeTraverser;
+use PhpParser\NodeVisitor\NameResolver;
+use PhpParser\ParserFactory;
+use Symfony\Component\Process\Process;
+
+final class E2eChainProcessState
+{
+    public static ?Process $active = null;
+}
+
+if (in_array('--help', array_slice($argv, 1), true) || in_array('-h', array_slice($argv, 1), true)) {
+    fwrite(STDOUT, "Usage: php bin/e2e-chain\n\nRuns a real Laravel 10 -> 11 -> 12 -> 13 upgrade in one application.\n");
+
+    exit(0);
+}
+
+if ($argc !== 1) {
+    fwrite(STDERR, "Usage: php bin/e2e-chain\n");
+
+    exit(1);
+}
+
+$repoRoot = realpath(dirname(__DIR__));
+
+if (! is_string($repoRoot)) {
+    fwrite(STDERR, "Could not resolve repo root.\n");
+
+    exit(1);
+}
+
+// Legacy fixture resolution is deliberately non-auditing and non-blocking.
+// This keeps Composer's security service out of an application-upgrade check;
+// the package's own dependency and release checks remain separate jobs.
+putenv('COMPOSER_NO_AUDIT=1');
+$_ENV['COMPOSER_NO_AUDIT'] = '1';
+putenv('COMPOSER_NO_BLOCKING=1');
+$_ENV['COMPOSER_NO_BLOCKING'] = '1';
+
+require $repoRoot.'/vendor/autoload.php';
+
+/** Run a child command while retaining its complete output for assertions. */
+function chainRun(
+    string $command,
+    string $cwd,
+    ?int &$exitCode = null,
+    int $timeout = 900,
+    bool $streamOutput = true,
+): string {
+    $process = Process::fromShellCommandline($command, $cwd);
+    E2eChainProcessState::$active = $process;
+
+    try {
+        $process->setTimeout($timeout);
+        $process->run(static function (string $type, string $buffer) use ($streamOutput): void {
+            if ($streamOutput) {
+                echo $buffer;
+            }
+        });
+        $exitCode = $process->getExitCode() ?? 1;
+
+        return $process->getOutput();
+    } finally {
+        if (E2eChainProcessState::$active === $process) {
+            E2eChainProcessState::$active = null;
+        }
+    }
+}
+
+function chainChecked(string $command, string $cwd, int $timeout = 900): string
+{
+    $output = chainRun($command, $cwd, $exitCode, $timeout);
+
+    if ($exitCode !== 0) {
+        throw new RuntimeException(sprintf(
+            "Command failed with exit %d: %s\n%s",
+            $exitCode,
+            $command,
+            trim($output),
+        ));
+    }
+
+    return $output;
+}
+
+/** @return array<string, string> */
+function chainTreeChecksums(string $directory, bool $ignorePlan = false): array
+{
+    $checksums = [];
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS),
+    );
+
+    foreach ($iterator as $fileInfo) {
+        /** @var SplFileInfo $fileInfo */
+        if (! $fileInfo->isFile()) {
+            continue;
+        }
+
+        $path = str_replace('\\', '/', $fileInfo->getPathname());
+
+        if (str_contains($path, '/.git/') || str_contains($path, '/vendor/')
+            || str_contains($path, '/node_modules/')) {
+            continue;
+        }
+
+        $relative = substr($path, strlen(str_replace('\\', '/', $directory)) + 1);
+
+        if ($ignorePlan && $relative === '.laravel-upgrade/plan.json') {
+            continue;
+        }
+
+        $checksums[$relative] = md5_file($fileInfo->getPathname()) ?: '';
+    }
+
+    ksort($checksums);
+
+    return $checksums;
+}
+
+/** @return list<string> */
+function chainGitFiles(string $directory, string $from, string $to): array
+{
+    $raw = chainChecked(sprintf(
+        'git diff --name-only %s %s --',
+        escapeshellarg($from),
+        escapeshellarg($to),
+    ), $directory);
+
+    return array_values(array_filter(
+        array_map(static fn (string $path): string => str_replace('\\', '/', trim($path)), explode("\n", $raw)),
+        static fn (string $path): bool => $path !== '',
+    ));
+}
+
+function chainGitRef(string $directory, string $major): void
+{
+    chainChecked('git update-ref '.escapeshellarg('refs/e2e-chain/'.$major).' HEAD', $directory);
+}
+
+function chainGitFileAtRef(string $directory, string $ref, string $path): ?string
+{
+    chainRun(
+        'git cat-file -e '.escapeshellarg($ref.':'.$path),
+        $directory,
+        $exitCode,
+        120,
+        false,
+    );
+
+    if ($exitCode !== 0) {
+        return null;
+    }
+
+    return chainRun(
+        'git show '.escapeshellarg($ref.':'.$path),
+        $directory,
+        $exitCode,
+        120,
+        false,
+    );
+}
+
+/** @return list<string> */
+function chainMigrationPathsAtRef(string $directory, string $ref): array
+{
+    $output = chainChecked(
+        'git ls-tree -r --name-only '.escapeshellarg($ref).' -- database/migrations',
+        $directory,
+        120,
+    );
+    $paths = array_values(array_filter(
+        array_map(static fn (string $path): string => str_replace('\\', '/', trim($path)), explode("\n", $output)),
+        static fn (string $path): bool => $path !== '' && str_ends_with($path, '.php'),
+    ));
+    sort($paths);
+
+    return $paths;
+}
+
+function chainTransitionCheckpointRef(string $directory, int $major): void
+{
+    $messages = [
+        sprintf('refactor(upgrade): apply Laravel %d code changes', $major),
+        sprintf('chore(upgrade): sync Laravel %d skeleton', $major),
+        sprintf('chore(upgrade): install Laravel %d dependencies', $major),
+        sprintf('chore(upgrade): propose Laravel %d dependencies', $major),
+    ];
+    $hash = '';
+
+    foreach ($messages as $message) {
+        $candidate = trim(chainChecked(
+            'git log -n 1 --format=%H --grep='.escapeshellarg($message),
+            $directory,
+            120,
+        ));
+
+        if (preg_match('/^[0-9a-f]{40}$/', $candidate) === 1) {
+            $hash = $candidate;
+
+            break;
+        }
+    }
+
+    if (preg_match('/^[0-9a-f]{40}$/', $hash) !== 1) {
+        throw new RuntimeException(sprintf('Could not find the Laravel %d transition checkpoint commit.', $major));
+    }
+
+    chainChecked(sprintf(
+        'git update-ref %s %s',
+        escapeshellarg('refs/e2e-chain/'.$major),
+        escapeshellarg($hash),
+    ), $directory, 120);
+}
+
+function assertOnlyPlanArtifact(string $app): void
+{
+    $artifacts = [];
+    $directory = $app.'/.laravel-upgrade';
+
+    if (! is_dir($directory)) {
+        throw new RuntimeException('The plan artifact directory is missing.');
+    }
+
+    foreach (new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS),
+    ) as $file) {
+        /** @var SplFileInfo $file */
+        if ($file->isFile()) {
+            $artifacts[] = substr(str_replace('\\', '/', $file->getPathname()), strlen(str_replace('\\', '/', $directory)) + 1);
+        }
+    }
+
+    sort($artifacts);
+
+    if ($artifacts !== ['plan.json']) {
+        throw new RuntimeException(sprintf(
+            'Plan mode wrote unexpected artifacts: %s.',
+            json_encode($artifacts, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+        ));
+    }
+}
+
+/** @return array<string, mixed> */
+function chainJson(string $path): array
+{
+    if (! is_file($path)) {
+        throw new RuntimeException(sprintf('Expected JSON file is missing: %s', $path));
+    }
+
+    $decoded = json_decode((string) file_get_contents($path), true, 512, JSON_THROW_ON_ERROR);
+
+    if (! is_array($decoded)) {
+        throw new RuntimeException(sprintf('Expected valid JSON in %s.', $path));
+    }
+
+    $object = [];
+
+    foreach ($decoded as $key => $value) {
+        if (! is_string($key)) {
+            throw new RuntimeException(sprintf('Expected a JSON object in %s.', $path));
+        }
+
+        $object[$key] = $value;
+    }
+
+    return $object;
+}
+
+/** Add a custom alias, global middleware, group middleware and route. */
+function prepareChainKernel(string $app): void
+{
+    $kernelPath = $app.'/app/Http/Kernel.php';
+    $kernel = file_get_contents($kernelPath);
+
+    if (! is_string($kernel)) {
+        throw new RuntimeException('Could not read the Laravel 10 HTTP Kernel.');
+    }
+
+    $globalNeedle = "        \\App\\Http\\Middleware\\TrustProxies::class,\n";
+    $globalReplacement = $globalNeedle."        \\App\\Http\\Middleware\\E2eChainProbe::class,\n";
+
+    if (substr_count($kernel, $globalNeedle) !== 1) {
+        throw new RuntimeException('The Laravel 10 HTTP Kernel global stack is not the reviewed shape.');
+    }
+
+    $kernel = str_replace($globalNeedle, $globalReplacement, $kernel);
+    $groupNeedle = "            \\Illuminate\\Routing\\Middleware\\SubstituteBindings::class,\n        ],\n\n        'api'";
+    $groupReplacement = "            \\Illuminate\\Routing\\Middleware\\SubstituteBindings::class,\n            \\App\\Http\\Middleware\\E2eChainProbe::class,\n        ],\n\n        'api'";
+
+    if (substr_count($kernel, $groupNeedle) !== 1) {
+        throw new RuntimeException('The Laravel 10 HTTP Kernel web group is not the reviewed shape.');
+    }
+
+    $kernel = str_replace($groupNeedle, $groupReplacement, $kernel);
+    $aliasNeedle = '    protected $middlewareAliases = [';
+
+    if (substr_count($kernel, $aliasNeedle) !== 1) {
+        throw new RuntimeException('The Laravel 10 HTTP Kernel alias map is not the reviewed shape.');
+    }
+
+    $kernel = str_replace(
+        $aliasNeedle,
+        $aliasNeedle."\n        'e2e-chain' => \\App\\Http\\Middleware\\E2eChainProbe::class,",
+        $kernel,
+    );
+
+    if (file_put_contents($kernelPath, $kernel, LOCK_EX) !== strlen($kernel)) {
+        throw new RuntimeException('Could not write the custom HTTP Kernel fixture.');
+    }
+
+    $middlewarePath = $app.'/app/Http/Middleware/E2eChainProbe.php';
+    $middleware = <<<'PHP'
+<?php
+
+namespace App\Http\Middleware;
+
+use Closure;
+use Illuminate\Http\Request;
+
+final class E2eChainProbe
+{
+    public function handle(Request $request, Closure $next): mixed
+    {
+        $response = $next($request);
+        $response->headers->set('X-Laravel-Upgrade-Chain', 'active');
+
+        return $response;
+    }
+}
+PHP;
+
+    if (file_put_contents($middlewarePath, $middleware."\n", LOCK_EX) !== strlen($middleware) + 1) {
+        throw new RuntimeException('Could not write the custom middleware fixture.');
+    }
+
+    $routesPath = $app.'/routes/web.php';
+    $routes = file_get_contents($routesPath);
+
+    if (! is_string($routes)) {
+        throw new RuntimeException('Could not read routes/web.php.');
+    }
+
+    $routes .= "\nRoute::get('/e2e-chain-probe', static fn () => 'chain')->middleware('e2e-chain');\n";
+
+    if (file_put_contents($routesPath, $routes, LOCK_EX) !== strlen($routes)) {
+        throw new RuntimeException('Could not write the custom route fixture.');
+    }
+}
+
+/** Plant a live test so every orchestrator VerifyStep exercises the contract. */
+function createChainFeatureTest(string $app): void
+{
+    $directory = $app.'/tests/Feature';
+
+    if (! is_dir($directory) && ! mkdir($directory, 0777, true) && ! is_dir($directory)) {
+        throw new RuntimeException('Could not create the chain feature-test directory.');
+    }
+
+    $path = $directory.'/ChainStructureTest.php';
+    $test = <<<'PHP'
+<?php
+
+namespace Tests\Feature;
+
+use Illuminate\Contracts\Http\Kernel;
+use Tests\TestCase;
+
+final class ChainStructureTest extends TestCase
+{
+    public function test_keep_structure_preserves_live_kernel_alias_global_and_group_middleware(): void
+    {
+        $kernel = $this->app->make(Kernel::class);
+        $global = $this->kernelArray($kernel, 'middleware');
+        $groups = $this->kernelArray($kernel, 'middlewareGroups');
+        $aliases = $this->kernelArray($kernel, 'middlewareAliases');
+
+        self::assertContains(\App\Http\Middleware\E2eChainProbe::class, $global);
+        self::assertContains(\App\Http\Middleware\E2eChainProbe::class, $groups['web'] ?? []);
+        self::assertSame(\App\Http\Middleware\E2eChainProbe::class, $aliases['e2e-chain'] ?? null);
+
+        $this->get('/e2e-chain-probe')
+            ->assertOk()
+            ->assertHeader('X-Laravel-Upgrade-Chain', 'active');
+    }
+
+    /** @return array<string, mixed> */
+    private function kernelArray(object $kernel, string $propertyName): array
+    {
+        $property = (new \ReflectionObject($kernel))->getProperty($propertyName);
+        $value = $property->getValue($kernel);
+
+        self::assertIsArray($value);
+
+        return $value;
+    }
+}
+PHP;
+
+    if (file_put_contents($path, $test."\n", LOCK_EX) !== strlen($test) + 1) {
+        throw new RuntimeException('Could not write the chain feature test.');
+    }
+}
+
+function createChainMigration(string $app): void
+{
+    $path = $app.'/database/migrations/2024_02_01_000000_create_e2e_chain_probe_table.php';
+    $migration = <<<'PHP'
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        Schema::create('e2e_chain_probe', static function (Blueprint $table): void {
+            $table->id();
+            $table->string('marker');
+            $table->timestamps();
+        });
+    }
+
+    public function down(): void
+    {
+        Schema::dropIfExists('e2e_chain_probe');
+    }
+};
+PHP;
+
+    if (file_put_contents($path, $migration."\n", LOCK_EX) !== strlen($migration) + 1) {
+        throw new RuntimeException('Could not write the chain migration fixture.');
+    }
+}
+
+/** @return list<string> */
+function chainMigrationPaths(string $app): array
+{
+    $paths = glob($app.'/database/migrations/*.php');
+
+    if ($paths === false || $paths === []) {
+        throw new RuntimeException('The application has no migration files.');
+    }
+
+    $relative = array_map(
+        static fn (string $path): string => substr(str_replace('\\', '/', $path), strlen(str_replace('\\', '/', $app)) + 1),
+        $paths,
+    );
+    sort($relative);
+
+    return $relative;
+}
+
+/** @param list<string> $originalPaths */
+function assertChainMigrations(string $app, array $originalPaths): void
+{
+    $current = chainMigrationPaths($app);
+
+    if ($current !== $originalPaths) {
+        throw new RuntimeException(sprintf(
+            'Migration path set changed during the chain (original %s; current %s).',
+            json_encode($originalPaths, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+            json_encode($current, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+        ));
+    }
+
+    $failedJobs = array_values(array_filter(
+        $current,
+        static fn (string $path): bool => str_ends_with($path, '_create_failed_jobs_table.php'),
+    ));
+
+    if (count($failedJobs) !== 1) {
+        throw new RuntimeException(sprintf(
+            'Expected exactly one failed_jobs migration, found %d (%s).',
+            count($failedJobs),
+            implode(', ', $failedJobs),
+        ));
+    }
+
+    $probe = array_values(array_filter(
+        $current,
+        static fn (string $path): bool => str_ends_with($path, '_create_e2e_chain_probe_table.php'),
+    ));
+
+    if (count($probe) !== 1) {
+        throw new RuntimeException('The chain migration was duplicated or removed.');
+    }
+}
+
+/** @return array{global: bool, web: bool, alias: bool} */
+function chainKernelStructure(string $kernel): array
+{
+    $missing = ['global' => false, 'web' => false, 'alias' => false];
+
+    try {
+        $statements = (new ParserFactory)->createForNewestSupportedVersion()->parse($kernel);
+
+        if (! is_array($statements)) {
+            return $missing;
+        }
+
+        $resolver = new NodeTraverser;
+        $resolver->addVisitor(new NameResolver);
+        $statements = $resolver->traverse($statements);
+    } catch (Throwable) {
+        return $missing;
+    }
+
+    $kernelClass = (new NodeFinder)->findFirst(
+        $statements,
+        static fn (Node $node): bool => $node instanceof Class_ && $node->name?->toString() === 'Kernel',
+    );
+
+    if (! $kernelClass instanceof Class_) {
+        return $missing;
+    }
+
+    $properties = [];
+
+    foreach ($kernelClass->stmts as $statement) {
+        if (! $statement instanceof Property) {
+            continue;
+        }
+
+        foreach ($statement->props as $property) {
+            $properties[$property->name->toString()] = $property->default;
+        }
+    }
+
+    $global = $properties['middleware'] ?? null;
+    $groups = $properties['middlewareGroups'] ?? null;
+    $aliases = $properties['middlewareAliases'] ?? null;
+
+    $missing['global'] = chainKernelArrayHasProbe($global);
+
+    if ($groups instanceof Array_) {
+        foreach ($groups->items as $item) {
+            if (! $item instanceof Node\Expr\ArrayItem
+                || ! $item->key instanceof String_
+                || $item->key->value !== 'web') {
+                continue;
+            }
+
+            $missing['web'] = chainKernelArrayHasProbe($item->value);
+
+            break;
+        }
+    }
+
+    if ($aliases instanceof Array_) {
+        foreach ($aliases->items as $item) {
+            if (! $item instanceof Node\Expr\ArrayItem
+                || ! $item->key instanceof String_
+                || $item->key->value !== 'e2e-chain') {
+                continue;
+            }
+
+            $missing['alias'] = chainKernelProbeClassFetch($item->value);
+
+            break;
+        }
+    }
+
+    return $missing;
+}
+
+function chainKernelArrayHasProbe(?Node $value): bool
+{
+    if (! $value instanceof Array_) {
+        return false;
+    }
+
+    foreach ($value->items as $item) {
+        if ($item instanceof Node\Expr\ArrayItem && chainKernelProbeClassFetch($item->value)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+function chainKernelProbeClassFetch(Node $value): bool
+{
+    if (! $value instanceof ClassConstFetch || ! $value->name instanceof Identifier
+        || $value->name->toString() !== 'class' || ! $value->class instanceof Name) {
+        return false;
+    }
+
+    $resolvedName = $value->class->getAttribute('resolvedName');
+    $className = $resolvedName instanceof Name ? $resolvedName->toString() : $value->class->toString();
+
+    return ltrim($className, '\\') === 'App\\Http\\Middleware\\E2eChainProbe';
+}
+
+function configureChainSqlite(string $app): string
+{
+    $envPath = $app.'/.env';
+    $environment = file_get_contents($envPath);
+
+    if (! is_string($environment)) {
+        throw new RuntimeException('Could not read the application .env.');
+    }
+
+    $databasePath = $app.'/database/database.sqlite';
+    $connection = 'DB_CONNECTION=sqlite';
+    $database = 'DB_DATABASE="'.addcslashes($databasePath, '\\"').'"';
+    $connectionCount = 0;
+    $databaseCount = 0;
+    $environment = preg_replace('/^DB_CONNECTION=.*$/m', $connection, $environment, -1, $connectionCount);
+    $environment = is_string($environment) ? preg_replace('/^DB_DATABASE=.*$/m', $database, $environment, -1, $databaseCount) : null;
+
+    if (! is_string($environment)) {
+        throw new RuntimeException('Could not configure SQLite environment values.');
+    }
+
+    $append = [];
+
+    if ($connectionCount === 0) {
+        $append[] = $connection;
+    }
+
+    if ($databaseCount === 0) {
+        $append[] = $database;
+    }
+
+    if ($append !== []) {
+        $environment = rtrim($environment, "\r\n")."\n".implode("\n", $append)."\n";
+    }
+
+    if (file_put_contents($envPath, $environment, LOCK_EX) === false || ! touch($databasePath)) {
+        throw new RuntimeException('Could not configure the SQLite database.');
+    }
+
+    return $databasePath;
+}
+
+function assertFreshSqliteMigrations(string $app, string $databasePath): void
+{
+    chainChecked('php artisan config:clear', $app, 120);
+    chainChecked('php artisan migrate:fresh --force', $app, 600);
+
+    $pdo = new PDO('sqlite:'.$databasePath);
+    $statement = $pdo->query("select name from sqlite_master where type = 'table'");
+
+    if ($statement === false) {
+        throw new RuntimeException('Could not inspect the fresh SQLite schema.');
+    }
+
+    $tables = $statement->fetchAll(PDO::FETCH_COLUMN);
+
+    if (! is_array($tables)
+        || ! in_array('migrations', $tables, true)
+        || ! in_array('failed_jobs', $tables, true)
+        || ! in_array('e2e_chain_probe', $tables, true)) {
+        throw new RuntimeException('Fresh SQLite migrations did not create the expected tables.');
+    }
+}
+
+function assertChainKernel(string $app): void
+{
+    $kernelPath = $app.'/app/Http/Kernel.php';
+
+    if (! is_file($kernelPath)) {
+        throw new RuntimeException('The final Laravel HTTP Kernel is missing.');
+    }
+
+    $kernel = file_get_contents($kernelPath);
+
+    if (! is_string($kernel) || chainKernelStructure($kernel) !== [
+        'global' => true,
+        'web' => true,
+        'alias' => true,
+    ]) {
+        throw new RuntimeException('The custom Kernel alias/middleware structure was not preserved.');
+    }
+
+    $routes = chainRun('php artisan route:list --json', $app, $exit, 120);
+
+    if ($exit !== 0) {
+        throw new RuntimeException('route:list failed while checking the custom alias route.');
+    }
+
+    $decoded = json_decode(trim($routes), true);
+
+    if (! is_array($decoded)) {
+        throw new RuntimeException('route:list did not return JSON for the custom alias route.');
+    }
+
+    foreach ($decoded as $route) {
+        if (is_array($route) && ($route['uri'] ?? null) === 'e2e-chain-probe') {
+            return;
+        }
+    }
+
+    throw new RuntimeException('The custom Kernel alias route disappeared during the chain.');
+}
+
+/** @return list<string> */
+function independentlyChangedClasses(string $app, string $fromRef, string $toRef): array
+{
+    $paths = array_filter(
+        chainGitFiles($app, $fromRef, $toRef),
+        static fn (string $path): bool => str_ends_with($path, '.php')
+            && (str_starts_with($path, 'app/') || str_starts_with($path, 'config/')
+                || str_starts_with($path, 'database/') || str_starts_with($path, 'routes/')
+                || str_starts_with($path, 'bootstrap/') || str_starts_with($path, 'tests/')),
+    );
+    $classes = [];
+
+    foreach ($paths as $path) {
+        $contents = chainGitFileAtRef($app, $toRef, $path);
+
+        if (! is_string($contents)) {
+            continue;
+        }
+
+        $classes = array_merge($classes, ChangedClassScanner::scan($contents));
+    }
+
+    $classes = array_values(array_unique($classes));
+    sort($classes);
+
+    return $classes;
+}
+
+/**
+ * Verify the preserved fixture at each committed transition checkpoint.
+ *
+ * @param  list<string>  $originalMigrations
+ */
+function assertChainCheckpointStructure(
+    string $app,
+    string $ref,
+    int $major,
+    array $originalMigrations,
+): void {
+    $kernel = chainGitFileAtRef($app, $ref, 'app/Http/Kernel.php');
+    $middleware = chainGitFileAtRef($app, $ref, 'app/Http/Middleware/E2eChainProbe.php');
+    $routes = chainGitFileAtRef($app, $ref, 'routes/web.php');
+    $bootstrap = chainGitFileAtRef($app, $ref, 'bootstrap/app.php');
+
+    if (! is_string($kernel) || ! is_string($middleware) || ! is_string($routes) || ! is_string($bootstrap)
+        || chainKernelStructure($kernel) !== [
+            'global' => true,
+            'web' => true,
+            'alias' => true,
+        ]
+        || ! str_contains($routes, "->middleware('e2e-chain')")
+        || ! str_contains($middleware, 'X-Laravel-Upgrade-Chain')) {
+        throw new RuntimeException(sprintf('Laravel %d checkpoint lost the custom Kernel/route contract.', $major));
+    }
+
+    $currentMigrations = chainMigrationPathsAtRef($app, $ref);
+
+    if ($currentMigrations !== $originalMigrations) {
+        throw new RuntimeException(sprintf(
+            'Laravel %d checkpoint changed the migration path set (original %s; current %s).',
+            $major,
+            json_encode($originalMigrations, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+            json_encode($currentMigrations, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+        ));
+    }
+
+    $failedJobs = array_values(array_filter(
+        $currentMigrations,
+        static fn (string $path): bool => str_ends_with($path, '_create_failed_jobs_table.php'),
+    ));
+
+    if (count($failedJobs) !== 1) {
+        throw new RuntimeException(sprintf(
+            'Laravel %d checkpoint has %d failed_jobs migrations.',
+            $major,
+            count($failedJobs),
+        ));
+    }
+}
+
+/** @return list<string> */
+function reportChangedClasses(string $app, string $transition): array
+{
+    $report = chainJson($app.'/.laravel-upgrade/report.json');
+    $steps = $report['steps'] ?? null;
+
+    if (! is_array($steps)) {
+        throw new RuntimeException('The canonical report steps section is not a list.');
+    }
+
+    foreach ($steps as $step) {
+        if (! is_array($step) || ($step['transition'] ?? null) !== $transition || ($step['name'] ?? null) !== 'verify') {
+            continue;
+        }
+
+        $data = $step['data'] ?? null;
+
+        if (! is_array($data)) {
+            throw new RuntimeException(sprintf('Verify report data is malformed for %s.', $transition));
+        }
+
+        $classes = $data['changedClasses'] ?? null;
+
+        if (! is_array($classes)) {
+            throw new RuntimeException(sprintf('Verify report has no changedClasses list for %s.', $transition));
+        }
+
+        $classes = array_values(array_filter($classes, static fn (mixed $class): bool => is_string($class)));
+        sort($classes);
+
+        return array_values(array_unique($classes));
+    }
+
+    throw new RuntimeException(sprintf('Verify report entry is missing for %s.', $transition));
+}
+
+function assertChangedClasses(string $app, string $fromRef, string $toRef, string $transition): void
+{
+    $expected = independentlyChangedClasses($app, $fromRef, $toRef);
+    $reported = reportChangedClasses($app, $transition);
+
+    if ($expected !== $reported) {
+        throw new RuntimeException(sprintf(
+            'Verify changedClasses disagrees with the independent class scan for %s (reported %s; scanned %s).',
+            $transition,
+            json_encode($reported, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+            json_encode($expected, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+        ));
+    }
+}
+
+function assertVerifyTransitions(string $app): void
+{
+    $report = chainJson($app.'/.laravel-upgrade/report.json');
+    $steps = $report['steps'] ?? null;
+
+    if (! is_array($steps)) {
+        throw new RuntimeException('The canonical report steps section is not a list.');
+    }
+
+    foreach (['10->11', '11->12', '12->13'] as $transition) {
+        $verify = null;
+
+        foreach ($steps as $step) {
+            if (is_array($step) && ($step['transition'] ?? null) === $transition && ($step['name'] ?? null) === 'verify') {
+                $verify = $step;
+
+                break;
+            }
+        }
+
+        if (! is_array($verify) || ($verify['status'] ?? null) !== 'ok' || ! is_array($verify['data'] ?? null)) {
+            throw new RuntimeException(sprintf('Report is missing a successful verify step for %s.', $transition));
+        }
+
+        $checks = $verify['data']['checks'] ?? null;
+        $tests = null;
+
+        if (is_array($checks)) {
+            foreach ($checks as $check) {
+                if (is_array($check) && ($check['id'] ?? null) === 'tests') {
+                    $tests = $check;
+
+                    break;
+                }
+            }
+        }
+
+        if (! is_array($tests) || ($tests['status'] ?? null) !== 'success') {
+            throw new RuntimeException(sprintf('Verify did not run the live feature test for %s.', $transition));
+        }
+    }
+}
+
+function removeChainTree(string $directory): void
+{
+    if (is_link($directory)) {
+        unlink($directory);
+
+        return;
+    }
+
+    if (! is_dir($directory)) {
+        return;
+    }
+
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($directory, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::CHILD_FIRST,
+    );
+
+    foreach ($iterator as $file) {
+        /** @var SplFileInfo $file */
+        if ($file->isLink()) {
+            unlink($file->getPathname());
+        } elseif ($file->isDir()) {
+            rmdir($file->getPathname());
+        } else {
+            unlink($file->getPathname());
+        }
+    }
+
+    rmdir($directory);
+}
+
+function assertChainContainment(string $app, string $repoRoot): void
+{
+    $resolvedRepo = realpath($repoRoot);
+    $normalizedApp = rtrim(str_replace('\\', '/', $app), '/');
+    $normalizedRepo = is_string($resolvedRepo) ? rtrim(str_replace('\\', '/', $resolvedRepo), '/') : '';
+
+    if ($normalizedRepo === '' || $normalizedApp === $normalizedRepo
+        || str_starts_with($normalizedRepo.'/', $normalizedApp.'/')) {
+        throw new RuntimeException('The temporary chain application is not safely separate from the package checkout.');
+    }
+}
+
+$allocator = new E2eApplicationDirectoryAllocator(sys_get_temp_dir());
+$app = $allocator->allocate(10, 13);
+assertChainContainment($app, $repoRoot);
+$release = static function () use ($allocator): void {
+    try {
+        $allocator->releaseAll();
+    } catch (Throwable $throwable) {
+        fwrite(STDERR, 'Could not release E2E chain reservation: '.$throwable->getMessage()."\n");
+    }
+};
+$stop = static function (): void {
+    $process = E2eChainProcessState::$active;
+
+    if ($process instanceof Process && $process->isRunning()) {
+        $process->stop(2.0);
+    }
+};
+
+register_shutdown_function($release);
+
+if (function_exists('pcntl_signal') && function_exists('pcntl_async_signals') && defined('SIGINT') && defined('SIGTERM')) {
+    pcntl_async_signals(true);
+    pcntl_signal(SIGINT, static function (int $signal) use ($stop, $release): void {
+        $stop();
+        $release();
+        exit(128 + $signal);
+    });
+    pcntl_signal(SIGTERM, static function (int $signal) use ($stop, $release): void {
+        $stop();
+        $release();
+        exit(128 + $signal);
+    });
+}
+
+try {
+    $exitCode = null;
+    echo "Creating Laravel v10.3.3 chain fixture at {$app}...\n";
+    chainRun(
+        'composer create-project laravel/laravel '.escapeshellarg($app).' v10.3.3 --no-scripts --no-interaction --prefer-dist --no-audit',
+        $repoRoot,
+        $exitCode,
+        1800,
+    );
+    $allocator->releaseAll();
+
+    if ($exitCode !== 0 || ! is_file($app.'/artisan')) {
+        throw new RuntimeException(sprintf('Laravel 10 create-project failed (exit %d).', $exitCode));
+    }
+
+    if (! is_file($app.'/vendor/autoload.php')) {
+        chainChecked('composer update --no-interaction --no-progress --no-audit', $app, 1800);
+    }
+
+    if (! is_file($app.'/.env') && is_file($app.'/.env.example') && ! copy($app.'/.env.example', $app.'/.env')) {
+        throw new RuntimeException('Could not create the chain fixture .env.');
+    }
+
+    chainChecked('php artisan key:generate --quiet', $app, 120);
+    prepareChainKernel($app);
+    createChainFeatureTest($app);
+    createChainMigration($app);
+
+    // Establish a working baseline before any upgrade plan or apply command.
+    // The same live feature test is then run by every VerifyStep in `to 13`.
+    $databasePath = configureChainSqlite($app);
+    assertFreshSqliteMigrations($app, $databasePath);
+    chainChecked('php artisan about', $app, 120);
+    chainChecked('php artisan test --compact', $app, 900);
+
+    chainChecked('git init -q', $app, 120);
+    chainChecked('git config user.name "Laravel Upgrade E2E Chain"', $app, 120);
+    chainChecked('git config user.email "laravel-upgrade-e2e-chain@example.test"', $app, 120);
+    chainChecked('git add -A && git commit -qm base', $app, 120);
+
+    chainChecked('composer config repositories.local path '.escapeshellarg($repoRoot), $app, 120);
+    chainChecked(
+        'composer require --dev muhammadsadeeq/laravel-upgrades-rector:"*@dev" phpstan/phpstan:"^2.1" -W --no-interaction --no-progress --no-audit',
+        $app,
+        1800,
+    );
+    chainChecked('git add composer.json composer.lock && git commit -qm tooling', $app, 120);
+    chainGitRef($app, '10');
+
+    $originalMigrations = chainMigrationPaths($app);
+
+    // A plan is allowed to write exactly its own artifact. Run the same
+    // complete-chain preview twice, then leave that artifact in place so the
+    // documented plan-then-apply flow is exercised with git safety enabled.
+    $beforePlan = chainTreeChecksums($app, true);
+
+    foreach ([1, 2] as $attempt) {
+        chainChecked(
+            'vendor/bin/laravel-upgrade to 13 --plan --structure=keep --no-interaction --no-tests --no-pint',
+            $app,
+            3600,
+        );
+
+        if ($beforePlan !== chainTreeChecksums($app, true)) {
+            throw new RuntimeException(sprintf('Plan preview %d mutated application bytes.', $attempt));
+        }
+    }
+
+    $planPath = $app.'/.laravel-upgrade/plan.json';
+
+    if (! is_file($planPath)) {
+        throw new RuntimeException('The repeated chain plan did not produce plan.json.');
+    }
+
+    assertOnlyPlanArtifact($app);
+
+    $plan = chainJson($planPath);
+
+    if (($plan['transitions'] ?? null) !== [11, 12, 13]) {
+        throw new RuntimeException('The chain plan did not contain all adjacent transitions.');
+    }
+
+    chainChecked(
+        'vendor/bin/laravel-upgrade to 13 --structure=keep --no-interaction --no-pint',
+        $app,
+        5400,
+    );
+
+    assertChainKernel($app);
+    assertChainMigrations($app, $originalMigrations);
+    assertFreshSqliteMigrations($app, $databasePath);
+    chainChecked('php artisan about', $app, 120);
+    chainChecked('php artisan test --compact', $app, 900);
+    assertVerifyTransitions($app);
+
+    foreach ([11, 12, 13] as $target) {
+        chainTransitionCheckpointRef($app, $target);
+        assertChainCheckpointStructure(
+            $app,
+            'refs/e2e-chain/'.$target,
+            $target,
+            $originalMigrations,
+        );
+        assertChangedClasses(
+            $app,
+            'refs/e2e-chain/10',
+            'refs/e2e-chain/'.$target,
+            sprintf('%d->%d', $target - 1, $target),
+        );
+        echo '✔ '.($target - 1)."->{$target}: checkpoint and independent report class scan\n";
+    }
+
+    $beforeNoOp = chainTreeChecksums($app, true);
+    chainChecked('vendor/bin/laravel-upgrade to 13 --no-interaction --no-tests --no-pint --no-git', $app, 300);
+
+    if ($beforeNoOp !== chainTreeChecksums($app, true)) {
+        throw new RuntimeException('Completed 10 -> 13 chain was not a byte-neutral no-op.');
+    }
+
+    echo "E2E CHAIN PASSED (10 -> 11 -> 12 -> 13)\n";
+    removeChainTree($app);
+} catch (Throwable $throwable) {
+    fwrite(STDERR, 'E2E CHAIN FAILED: '.$throwable->getMessage()."\n");
+    fwrite(STDERR, "App kept for inspection: {$app}\n");
+    exit(1);
+}

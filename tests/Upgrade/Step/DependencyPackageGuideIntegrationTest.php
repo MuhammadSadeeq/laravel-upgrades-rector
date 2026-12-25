@@ -28,6 +28,7 @@ final class DependencyPackageGuideIntegrationTest extends TestCase
         $this->directory = sys_get_temp_dir().'/dependency-guides-'.bin2hex(random_bytes(5));
         mkdir($this->directory, 0777, true);
         file_put_contents($this->directory.'/composer.json', json_encode([
+            'type' => 'project',
             'require' => [
                 'laravel/framework' => '^10.0',
                 'livewire/livewire' => '^2.0',
@@ -79,6 +80,47 @@ final class DependencyPackageGuideIntegrationTest extends TestCase
         self::assertNotEmpty($result->data['packageGuides'] ?? []);
     }
 
+    public function test_dependency_step_consumes_explicit_constraint_policy(): void
+    {
+        file_put_contents($this->directory.'/composer.json', json_encode([
+            'type' => 'project',
+            'require' => ['illuminate/contracts' => '^12.0'],
+        ], JSON_THROW_ON_ERROR));
+
+        $result = $this->step(new AlwaysSuccessfulRunner)->execute($this->context(
+            planMode: true,
+            options: ['constraintPolicy' => 'widen'],
+            fromMajor: 12,
+            toMajor: 13,
+        ));
+
+        self::assertTrue($result->isSuccessful(), $result->message);
+        self::assertSame('widen', $result->data['constraintPolicy'] ?? null);
+        $decisions = $result->data['decisions'] ?? null;
+        self::assertIsArray($decisions);
+        $decision = $decisions[0] ?? null;
+        self::assertIsArray($decision);
+        self::assertSame('^12.0 || ^13.0', $decision['proposed'] ?? null);
+    }
+
+    public function test_solver_failure_result_retains_effective_constraint_policy(): void
+    {
+        file_put_contents($this->directory.'/composer.json', json_encode([
+            'type' => 'library',
+            'require' => ['illuminate/contracts' => '^13.0'],
+        ], JSON_THROW_ON_ERROR));
+
+        $result = $this->step(new FailedSolverRunner)->execute($this->context(
+            planMode: true,
+            options: ['solverDryRun' => true],
+            fromMajor: 12,
+            toMajor: 13,
+        ));
+
+        self::assertTrue($result->isFailed(), $result->message);
+        self::assertSame('widen', $result->data['constraintPolicy'] ?? null);
+    }
+
     public function test_dependency_findings_are_consumed_by_the_canonical_upgrade_report(): void
     {
         $result = $this->step(new AlwaysSuccessfulRunner)->execute($this->context());
@@ -122,12 +164,18 @@ final class DependencyPackageGuideIntegrationTest extends TestCase
         );
     }
 
-    private function context(bool $planMode = false): UpgradeContext
-    {
+    /** @param array<string, mixed> $options */
+    private function context(
+        bool $planMode = false,
+        array $options = [],
+        int $fromMajor = 10,
+        int $toMajor = 11,
+    ): UpgradeContext {
         return new UpgradeContext(
             $this->directory,
-            new UpgradePlan(10, 11, $planMode),
+            new UpgradePlan($fromMajor, $toMajor, $planMode),
             'dependency-guides-test',
+            $options,
         );
     }
 
@@ -172,5 +220,14 @@ final class AlwaysSuccessfulRunner implements ProcessRunner
         $this->requests[] = $request;
 
         return new ProcessResult($request->arguments, 0, 'ok');
+    }
+}
+
+/** @internal */
+final class FailedSolverRunner implements ProcessRunner
+{
+    public function run(ProcessRequest $request): ProcessResult
+    {
+        return new ProcessResult($request->arguments, 1, 'solver blocked');
     }
 }

@@ -46,7 +46,7 @@ changes, and contract changes from verified sources.
 
 `SkeletonStep` classifies and merges snapshots in `resources/skeletons/{major}`;
 provenance is `resources/skeletons/MANIFEST.json`. Current pinned
-`laravel/laravel` tags are `v10.3.3`, `v11.6.1`, `v12.12.2`, and `v13.10.1`.
+`laravel/laravel` tags are `v10.3.3`, `v11.6.1`, `v12.12.2`, and `v13.11.0`.
 
 For Laravel 14:
 
@@ -290,11 +290,13 @@ php bin/e2e 13 14
   guide/skeleton drift check and `php bin/build-compat-matrix --offline --check`
   for a read-only compatibility-matrix check. Use their fixture or remote
   modes only when the source data has been reviewed; `--write` on the matrix
-  is intentionally explicit.
+  is intentionally explicit. Nothing runs on a schedule: run both checks, or
+  their manual GitHub workflows, before a release.
 - The PHP 8.1 smoke job in `.github/workflows/tests.yml` resolves a temporary
   runtime-only Composer manifest without dev requirements, then checks the
-  support policy and CLI help. The normal 8.2+ matrix runs the full test and
-  analysis commands; do not add PHPUnit 11 to the PHP 8.1 job.
+  support policy and CLI help. The PHP 8.4 job runs the full test,
+  analysis and formatting commands, and the boundary jobs run the
+  environment-independent suite on the oldest and newest supported PHP; do not add PHPUnit 11 to the PHP 8.1 job.
 
 Current supported examples are `vendor/bin/laravel-upgrade plan 13`,
 `to 13`, `continue`, `report`, `deps 13 --dry-run`, and

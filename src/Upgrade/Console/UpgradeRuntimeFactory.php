@@ -164,8 +164,8 @@ final class UpgradeRuntimeFactory implements SingleStepRuntimeInterface, Upgrade
             $plan,
             $runId,
             $options,
-            activeFromMajor: $fromMajor,
-            activeToMajor: $toMajor,
+            activeFromMajor: $plan->isNoOp() ? null : $fromMajor,
+            activeToMajor: $plan->isNoOp() ? null : $toMajor,
         );
 
         try {

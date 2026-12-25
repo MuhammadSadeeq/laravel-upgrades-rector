@@ -17,6 +17,9 @@ use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRunner;
  */
 final class ComposerProcessAdapter
 {
+    /** Solving and installing a large application takes well over the default process timeout. */
+    public const TIMEOUT_SECONDS = 1800.0;
+
     public function __construct(
         private readonly ProcessRunner $processRunner,
         private readonly BinaryResolver $binaryResolver = new BinaryResolver,
@@ -80,10 +83,30 @@ final class ComposerProcessAdapter
         return [$this->run($arguments, $workingDirectory)];
     }
 
+    /**
+     * The `composer validate` arguments shared by every upgrade check.
+     *
+     * Applications are rarely publishable packages, so publish-only errors and
+     * warnings must not block them. Schema errors still fail, and so does a
+     * stale lock file when the lock is checked.
+     *
+     * @return list<string>
+     */
+    public static function validateArguments(bool $checkLock): array
+    {
+        $arguments = ['validate', '--no-check-publish'];
+
+        if (! $checkLock) {
+            $arguments[] = '--no-check-lock';
+        }
+
+        return $arguments;
+    }
+
     public function validate(string $workingDirectory, ?string $composerBinary = null): ProcessResult
     {
         return $this->run(
-            [$this->binaryResolver->composerBinary($composerBinary), 'validate', '--strict', '--no-check-lock'],
+            [$this->binaryResolver->composerBinary($composerBinary), ...self::validateArguments(checkLock: false)],
             $workingDirectory,
         );
     }
@@ -96,6 +119,31 @@ final class ComposerProcessAdapter
                 'update',
                 '--dry-run',
                 '--with-all-dependencies',
+                '--no-interaction',
+            ],
+            $workingDirectory,
+        );
+    }
+
+    /**
+     * Explain why Composer cannot install a package/version constraint.
+     *
+     * This is deliberately kept as a separate operation from the solver so a
+     * failed proposal can preserve the original solver result while adding
+     * actionable diagnostics to the upgrade report.
+     */
+    public function whyNot(
+        string $workingDirectory,
+        string $package,
+        string $constraint,
+        ?string $composerBinary = null,
+    ): ProcessResult {
+        return $this->run(
+            [
+                $this->binaryResolver->composerBinary($composerBinary),
+                'why-not',
+                $package,
+                $constraint,
                 '--no-interaction',
             ],
             $workingDirectory,
@@ -205,7 +253,12 @@ final class ComposerProcessAdapter
      */
     private function run(array $arguments, string $workingDirectory, ?array $environment = null): ProcessResult
     {
-        return $this->processRunner->run(new ProcessRequest($arguments, $workingDirectory, environment: $environment));
+        return $this->processRunner->run(new ProcessRequest(
+            $arguments,
+            $workingDirectory,
+            self::TIMEOUT_SECONDS,
+            $environment,
+        ));
     }
 
     /** @return non-empty-string */

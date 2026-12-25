@@ -257,6 +257,32 @@ final class SkeletonAndCodeStepTest extends TestCase
         self::assertContains('config.php', $conflicts);
     }
 
+    public function test_skeleton_continue_applies_edited_resolution_and_reports_the_project_path(): void
+    {
+        $root = $this->createSnapshotRoot(true);
+        file_put_contents($root.'/10/config.php', "base\n");
+        file_put_contents($root.'/11/config.php', "theirs\n");
+        file_put_contents($this->projectDirectory.'/config.php', "ours\n");
+        $step = new SkeletonSyncStep(new SkeletonStep(new SkeletonRepository($root)));
+
+        $first = $step->execute($this->context());
+
+        self::assertTrue($first->isFailed());
+        $artifact = $this->projectDirectory.'/.laravel-upgrade/merge/config.php.merged';
+        self::assertFileExists($artifact);
+        file_put_contents($artifact, "resolved\n");
+
+        $second = $step->execute($this->context());
+
+        self::assertTrue($second->isSuccessful(), $second->message);
+        self::assertSame(['config.php'], $second->changedFiles);
+        self::assertSame("resolved\n", file_get_contents($this->projectDirectory.'/config.php'));
+        $sync = $second->data['sync'] ?? null;
+        self::assertIsArray($sync);
+        self::assertSame([], $sync['conflicts'] ?? null);
+        self::assertSame(0, $second->findingsCount);
+    }
+
     /**
      * @param  array<string, mixed>  $options
      */

@@ -1,8 +1,6 @@
 name: Compatibility matrix
 
 on:
-  schedule:
-    - cron: '23 5 1 * *'
   workflow_dispatch:
 
 concurrency:
@@ -98,7 +96,7 @@ jobs:
           commit-message: 'chore: refresh compatibility matrix'
           title: 'chore: refresh compatibility matrix'
           body: |
-            Automated monthly refresh from Packagist p2 metadata.
+            Refresh from Packagist p2 metadata.
 
             The builder validates all responses before atomically writing `resources/compat/packages.json`.
           branch: maintenance/compatibility-matrix

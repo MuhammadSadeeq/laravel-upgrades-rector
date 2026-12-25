@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step;
 
 use JsonException;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\ComposerProcessAdapter;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\BinaryResolver;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRequest;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRunner;
@@ -389,7 +390,11 @@ final class PostStep implements StepInterface
         }
 
         try {
-            $result = $this->processRunner->run(new ProcessRequest($command, $context->workingDirectory, 300.0));
+            $result = $this->processRunner->run(new ProcessRequest(
+                $command,
+                $context->workingDirectory,
+                ComposerProcessAdapter::TIMEOUT_SECONDS,
+            ));
         } catch (Throwable $exception) {
             throw new RuntimeException(sprintf('Could not launch post-install command "%s": %s', $id, $exception->getMessage()), previous: $exception);
         }
@@ -411,6 +416,7 @@ final class PostStep implements StepInterface
                 action: $result->combinedOutput() !== ''
                     ? 'Review the command output: '.$result->combinedOutput()
                     : 'Run the command manually after resolving the post-install failure.',
+                requiresAction: true,
             );
         }
 

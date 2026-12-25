@@ -10,7 +10,7 @@ use Rector\Testing\PHPUnit\AbstractRectorTestCase;
 
 /**
  * One configurable rule replaces the eleven per-interface contract rules
- * (decision D4). Fixtures migrated from those suites.
+ *. Fixtures migrated from those suites.
  */
 final class ImplementMissingInterfaceMethodsTest extends AbstractRectorTestCase
 {

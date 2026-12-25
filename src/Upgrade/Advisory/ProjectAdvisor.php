@@ -59,6 +59,9 @@ final class ProjectAdvisor
         ],
     ];
 
+    /** @var list<string> Locales whose Carbon week starts on Monday. */
+    private const MONDAY_START_LOCALES = ['de', 'en', 'en_au', 'en_gb', 'es', 'fr', 'it', 'nl', 'pl', 'pt', 'ru', 'zh_cn'];
+
     /** @var array<int, array<string, string>> */
     private const RENAMED_ENV_KEYS = [
         11 => ['CACHE_DRIVER' => 'CACHE_STORE', 'BROADCAST_DRIVER' => 'BROADCAST_CONNECTION'],
@@ -94,6 +97,7 @@ final class ProjectAdvisor
         }
 
         $this->scanQueueContext($collector, $envContents);
+        $this->scanCarbonWeekStart($collector, $envContents);
         $this->scanEnvironmentRenames($collector);
         $this->scanInstalledPackages($collector);
         $this->scanRemovedSkeletonFiles($collector);
@@ -210,6 +214,51 @@ final class ProjectAdvisor
         }
     }
 
+    /**
+     * Carbon 3 also starts startOfWeek()/endOfWeek() on the day of the global
+     * locale, which Laravel sets from the application locale. A Monday-start
+     * locale that is never changed at runtime keeps the Carbon 2 result.
+     */
+    private function scanCarbonWeekStart(FindingCollector $collector, ?string $envContents): void
+    {
+        $carbon = ltrim($this->lockedPackages()['nesbot/carbon'] ?? '', 'v');
+
+        if (version_compare($carbon, '3.0.0', '<')
+            || ! $this->projectContains('/(?:->|::)\s*(?:startOfWeek|endOfWeek)\s*\(\s*\)/')) {
+            return;
+        }
+
+        $locale = strtolower(str_replace('-', '_', $this->applicationLocale($envContents)));
+
+        if (in_array($locale, self::MONDAY_START_LOCALES, true) && ! $this->projectContains('/\bsetLocale\s*\(/')) {
+            return;
+        }
+
+        $collector->add(
+            'laravelUpgrade.carbonWeekStartLocale', Finding::SEVERITY_LOW, $this->targetMajor, 'config/app.php', 0,
+            'Carbon 3 starts startOfWeek() and endOfWeek() on the day of the application locale; Carbon 2 always started on Monday.',
+            'Where a fixed day is required, pass it explicitly: startOfWeek(Carbon::MONDAY) and endOfWeek(Carbon::SUNDAY).',
+            'https://carbon.nesbot.com/guide/getting-started/migration.html',
+            confidence: 'medium',
+        );
+    }
+
+    private function applicationLocale(?string $envContents): string
+    {
+        $config = $this->readFile($this->configDirectory.'/app.php') ?? '';
+
+        preg_match('/[\'"]locale[\'"]\s*=>\s*(env\s*\(\s*[\'"]APP_LOCALE[\'"]\s*(?:,\s*)?)?(?:[\'"]([A-Za-z_-]+)[\'"])?/', $config, $configured);
+
+        // A slim application that does not define the locale inherits the
+        // framework default, which reads APP_LOCALE.
+        if (($configured === [] || ($configured[1] ?? '') !== '')
+            && preg_match('/^\s*APP_LOCALE\s*=\s*["\']?([A-Za-z_-]+)/m', $envContents ?? '', $environment) === 1) {
+            return $environment[1];
+        }
+
+        return $configured[2] ?? 'en';
+    }
+
     private function scanEnvironmentRenames(FindingCollector $collector): void
     {
         $renamedKeys = [];
@@ -245,10 +294,23 @@ final class ProjectAdvisor
 
     private function scanInstalledPackages(FindingCollector $collector): void
     {
+        if (array_key_exists('laravel/boost', $this->lockedPackages())) {
+            $collector->add(
+                'laravelUpgrade.boostAvailability', Finding::SEVERITY_INFO, $this->targetMajor,
+                'composer.lock', 0, 'Laravel Boost is available in this project for assisted upgrade guidance.',
+                'Review Boost upgrade guidance as an optional complement to this tool.',
+                'https://laravel.com/docs/13.x/upgrade#laravel-boost'
+            );
+        }
+    }
+
+    /** @return array<string, string> Locked package versions keyed by name. */
+    private function lockedPackages(): array
+    {
         $contents = $this->readFile($this->projectDirectory.'/composer.lock');
 
         if ($contents === null) {
-            return;
+            return [];
         }
 
         /** @var array<string, mixed> $lock */
@@ -267,14 +329,7 @@ final class ProjectAdvisor
             }
         }
 
-        if (array_key_exists('laravel/boost', $packages)) {
-            $collector->add(
-                'laravelUpgrade.boostAvailability', Finding::SEVERITY_INFO, $this->targetMajor,
-                'composer.lock', 0, 'Laravel Boost is available in this project for assisted upgrade guidance.',
-                'Review Boost upgrade guidance as an optional complement to this tool.',
-                'https://laravel.com/docs/13.x/upgrade#laravel-boost'
-            );
-        }
+        return $packages;
     }
 
     private function scanRemovedSkeletonFiles(FindingCollector $collector): void

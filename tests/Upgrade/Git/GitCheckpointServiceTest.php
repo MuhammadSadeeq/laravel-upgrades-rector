@@ -6,16 +6,20 @@ namespace MuhammadSadeeq\LaravelUpgradesRector\Tests\Upgrade\Git;
 
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Git\GitCheckpointService;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Journal\StateStore;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\StepExecutionResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradePlan;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradeRunner;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradeRunResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRequest;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRunner;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\SymfonyProcessRunner;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\StepInterface;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\StepResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\UpgradeContext;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use Symfony\Component\Process\Process;
 
 final class GitCheckpointServiceTest extends TestCase
 {
@@ -194,6 +198,114 @@ final class GitCheckpointServiceTest extends TestCase
         self::assertSame(['app/Changed.php'], array_slice($resumeRunner->requests[4]->arguments, 3));
     }
 
+    public function test_failed_skeleton_paths_survive_continue_without_staging_dirty_or_unrelated_files(): void
+    {
+        $runner = new GitCheckpointFakeRunner([
+            $this->processResult(0, $this->projectDirectory),
+            $this->processResult(0, " M app/Customized.php\0 M notes.txt\0"),
+            $this->processResult(0, $this->projectDirectory),
+            $this->processResult(0, " M app/Customized.php\0 M notes.txt\0?? config/Changed.php\0?? unrelated.php\0"),
+            $this->processResult(0, " M app/Customized.php\0 M notes.txt\0?? config/Changed.php\0?? unrelated.php\0"),
+            $this->processResult(0),
+            $this->processResult(0, 'committed'),
+        ]);
+        $context = $this->context();
+
+        $retained = (new GitCheckpointService($runner))->rememberFailedSkeleton(
+            $context,
+            StepResult::failed(
+                message: 'Skeleton conflict.',
+                changedFiles: ['config/Changed.php', 'app/Customized.php'],
+                data: ['sync' => ['conflicts' => ['config/Changed.php']]],
+                exitCode: 4,
+            ),
+        );
+
+        self::assertTrue($retained->isSuccessful(), $retained->message);
+
+        $resumed = (new GitCheckpointService($runner))->afterStep(
+            'skeleton',
+            $context,
+            StepResult::successful(),
+        );
+
+        self::assertTrue($resumed->isSuccessful(), $resumed->message);
+        self::assertSame(['config/Changed.php'], array_slice($runner->requests[5]->arguments, 3));
+    }
+
+    public function test_conflicted_skeleton_continue_commits_retained_paths_once_resolved(): void
+    {
+        $runner = new GitCheckpointFakeRunner([
+            $this->processResult(0, $this->projectDirectory),
+            $this->processResult(0, " M app/Customized.php\0 M notes.txt\0"),
+            $this->processResult(0, $this->projectDirectory),
+            $this->processResult(0, " M app/Customized.php\0 M notes.txt\0?? config/Changed.php\0?? config/Added.php\0?? unrelated.php\0"),
+            $this->processResult(0, " M app/Customized.php\0 M notes.txt\0?? config/Changed.php\0?? config/Added.php\0?? unrelated.php\0"),
+            $this->processResult(0),
+            $this->processResult(0, '[main abc1234] chore(upgrade): sync Laravel 11 skeleton'),
+        ]);
+        $store = new StateStore($this->projectDirectory);
+        $firstSteps = $this->skeletonConflictSteps(true);
+        $plan = new UpgradePlan(10, 11, false, 'skeleton', 'post,commit');
+
+        $failed = (new UpgradeRunner($store, $firstSteps, null, new GitCheckpointService($runner)))
+            ->run($plan);
+
+        self::assertTrue($failed->isFailure());
+        self::assertSame('skeleton', $failed->failedStep);
+        self::assertSame(4, $failed->exitCode);
+        $recoveryStep = $failed->stepResults[3] ?? null;
+        self::assertInstanceOf(StepExecutionResult::class, $recoveryStep);
+        self::assertSame('success', $this->gitRecoveryStatus($recoveryStep));
+
+        $resumed = (new UpgradeRunner($store, $this->skeletonConflictSteps(false), null, new GitCheckpointService($runner)))
+            ->run($plan);
+
+        self::assertTrue($resumed->success);
+        self::assertNull($store->load());
+        self::assertSame(['config/Changed.php', 'config/Added.php'], array_slice($runner->requests[5]->arguments, 3));
+        self::assertSame('commit', $runner->requests[6]->arguments[1] ?? null);
+    }
+
+    public function test_skipped_skeleton_retry_clears_retained_paths_before_a_later_user_change(): void
+    {
+        $runner = new GitCheckpointFakeRunner([
+            $this->processResult(0, $this->projectDirectory),
+            $this->processResult(0),
+            $this->processResult(0, "?? unrelated.php\0"),
+            $this->processResult(0, $this->projectDirectory),
+            $this->processResult(0, "?? config/Changed.php\0?? config/Next.php\0"),
+            $this->processResult(0, "?? config/Changed.php\0?? config/Next.php\0"),
+            $this->processResult(0),
+            $this->processResult(0, 'committed'),
+        ]);
+        $context = $this->context();
+        $service = new GitCheckpointService($runner);
+
+        self::assertTrue($service->rememberFailedSkeleton(
+            $context,
+            StepResult::failed(changedFiles: ['config/Changed.php']),
+        )->isSuccessful());
+
+        $skipped = $service->afterStep('skeleton', $context, StepResult::successful());
+
+        self::assertTrue($skipped->isSkipped());
+        $baseline = file_get_contents($this->projectDirectory.'/.laravel-upgrade/git-baseline.json');
+        self::assertIsString($baseline);
+        $decodedBaseline = json_decode($baseline, true, 512, JSON_THROW_ON_ERROR);
+        self::assertIsArray($decodedBaseline);
+        self::assertSame([], $decodedBaseline['pendingSkeleton'] ?? null);
+
+        $resumed = (new GitCheckpointService($runner))->afterStep(
+            'skeleton',
+            $context,
+            StepResult::successful(['config/Next.php']),
+        );
+
+        self::assertTrue($resumed->isSuccessful(), $resumed->message);
+        self::assertSame(['config/Next.php'], array_slice($runner->requests[6]->arguments, 3));
+    }
+
     public function test_final_commit_preserves_existing_gitignore_and_never_stages_upgrade_metadata(): void
     {
         file_put_contents($this->projectDirectory.'/.gitignore', "vendor/\r\ncustom\r\n");
@@ -318,6 +430,52 @@ final class GitCheckpointServiceTest extends TestCase
         self::assertSame($gitignore, file_get_contents($this->projectDirectory.'/.gitignore'));
     }
 
+    public function test_checkpoints_commit_deleted_files_in_a_real_repository(): void
+    {
+        mkdir($this->projectDirectory.'/app/Http', 0777, true);
+        mkdir($this->projectDirectory.'/app/Console', 0777, true);
+        mkdir($this->projectDirectory.'/tests', 0777, true);
+
+        foreach (['app/Http/Kernel.php', 'app/Console/Kernel.php', 'tests/CreatesApplication.php', 'app/keep.php'] as $file) {
+            file_put_contents($this->projectDirectory.'/'.$file, "<?php\n");
+        }
+
+        $this->git('init', '--quiet');
+        $this->git('config', 'user.email', 'upgrade@example.com');
+        $this->git('config', 'user.name', 'Upgrade');
+        $this->git('config', 'commit.gpgsign', 'false');
+        $this->git('add', '.');
+        $this->git('commit', '--quiet', '-m', 'initial');
+
+        $service = new GitCheckpointService(new SymfonyProcessRunner);
+        $context = $this->context();
+        self::assertTrue($service->prepare($context)->isSuccessful());
+
+        unlink($this->projectDirectory.'/app/Http/Kernel.php');
+        rmdir($this->projectDirectory.'/app/Http');
+        $this->git('rm', '--quiet', 'tests/CreatesApplication.php');
+        file_put_contents($this->projectDirectory.'/app/keep.php', "<?php\n// changed\n");
+
+        $skeleton = $service->afterStep('skeleton', $context, StepResult::successful([
+            'app/Http/Kernel.php',
+            'tests/CreatesApplication.php',
+            'app/keep.php',
+        ]));
+
+        self::assertTrue($skeleton->isSuccessful(), $skeleton->message.' '.json_encode($skeleton->data));
+
+        unlink($this->projectDirectory.'/app/Console/Kernel.php');
+        $service->afterStep('code', $context, StepResult::successful(['app/Console/Kernel.php']));
+        $post = $service->afterStep('post', $context, StepResult::successful());
+
+        self::assertTrue($post->isSuccessful(), $post->message.' '.json_encode($post->data));
+        self::assertSame(
+            "app/keep.php\n",
+            $this->git('ls-tree', '-r', '--name-only', 'HEAD'),
+        );
+        self::assertSame('', $this->git('status', '--porcelain', '--', 'app', 'tests'));
+    }
+
     public function test_non_repository_is_a_safe_skip(): void
     {
         $runner = new GitCheckpointFakeRunner([$this->processResult(128, '', 'not a repository')]);
@@ -357,6 +515,174 @@ final class GitCheckpointServiceTest extends TestCase
         self::assertSame('dependencies', $store->firstIncompleteStep(new UpgradePlan(10, 11)));
     }
 
+    public function test_failed_dependency_solver_proposal_is_checkpointed_while_exit_three_is_preserved(): void
+    {
+        $runner = new GitCheckpointFakeRunner([
+            $this->processResult(0, $this->projectDirectory),
+            $this->processResult(0),
+            $this->processResult(0, "?? composer.json\0"),
+            $this->processResult(0),
+            $this->processResult(0, '[main abc1234] chore(upgrade): propose Laravel 11 dependencies'),
+        ]);
+        $steps = [];
+
+        foreach (UpgradePlan::canonicalStepNames() as $name) {
+            $steps[] = $name === 'dependencies' ? new GitDependencySolverFailureStep : new GitRunnerStep($name);
+        }
+
+        $result = (new UpgradeRunner(
+            new StateStore($this->projectDirectory),
+            $steps,
+            null,
+            new GitCheckpointService($runner),
+        ))->run(new UpgradePlan(10, 11));
+
+        self::assertTrue($result->isFailure());
+        self::assertSame(3, $result->exitCode);
+        self::assertSame('dependencies', $result->failedStep);
+        self::assertSame(5, count($runner->requests));
+        self::assertSame('add', $runner->requests[3]->arguments[1] ?? null);
+        self::assertSame(['composer.json'], array_slice($runner->requests[3]->arguments, 3));
+        self::assertSame('commit', $runner->requests[4]->arguments[1] ?? null);
+        self::assertStringContainsString(
+            'chore(upgrade): propose Laravel 11 dependencies',
+            $runner->requests[4]->arguments[4] ?? '',
+        );
+
+        $execution = $result->stepResults[1] ?? null;
+        self::assertNotNull($execution);
+        $git = $execution->result->data['git'] ?? null;
+        self::assertIsArray($git);
+        self::assertSame('abc1234', $git['commit'] ?? null);
+    }
+
+    public function test_failed_dependency_checkpoint_add_failure_preserves_solver_exit_and_finding(): void
+    {
+        $runner = new GitCheckpointFakeRunner([
+            $this->processResult(0, $this->projectDirectory),
+            $this->processResult(0),
+            $this->processResult(0, "?? composer.json\0"),
+            $this->processResult(7, '', 'permission denied'),
+        ]);
+
+        $result = $this->failedDependencyRun($runner);
+        $execution = $result->stepResults[1] ?? null;
+
+        self::assertTrue($result->isFailure());
+        self::assertSame(3, $result->exitCode);
+        self::assertNotNull($execution);
+        $recovery = $execution->result->data['gitRecovery'] ?? null;
+        self::assertIsArray($recovery);
+        self::assertSame('failed', $recovery['status'] ?? null);
+        $finding = $this->findingFromExecution($execution);
+        self::assertSame('high', $finding['severity'] ?? null);
+    }
+
+    public function test_failed_dependency_checkpoint_commit_failure_preserves_solver_exit_and_finding(): void
+    {
+        $runner = new GitCheckpointFakeRunner([
+            $this->processResult(0, $this->projectDirectory),
+            $this->processResult(0),
+            $this->processResult(0, "?? composer.json\0"),
+            $this->processResult(0),
+            $this->processResult(7, '', 'commit rejected'),
+        ]);
+
+        $result = $this->failedDependencyRun($runner);
+        $execution = $result->stepResults[1] ?? null;
+
+        self::assertTrue($result->isFailure());
+        self::assertSame(3, $result->exitCode);
+        self::assertNotNull($execution);
+        $recovery = $execution->result->data['gitRecovery'] ?? null;
+        self::assertIsArray($recovery);
+        self::assertSame('failed', $recovery['status'] ?? null);
+        $finding = $this->findingFromExecution($execution);
+        self::assertSame('high', $finding['severity'] ?? null);
+    }
+
+    public function test_failed_dependency_checkpoint_exception_preserves_solver_exit_and_finding(): void
+    {
+        $runner = new GitCheckpointFakeRunner([
+            $this->processResult(0, $this->projectDirectory),
+            $this->processResult(0),
+            $this->processResult(0, "?? composer.json\0"),
+        ]);
+
+        $result = $this->failedDependencyRun($runner);
+        $execution = $result->stepResults[1] ?? null;
+
+        self::assertTrue($result->isFailure());
+        self::assertSame(3, $result->exitCode);
+        self::assertNotNull($execution);
+        $recovery = $execution->result->data['gitRecovery'] ?? null;
+        self::assertIsArray($recovery);
+        self::assertSame('failed', $recovery['status'] ?? null);
+        $recoveryMessage = $recovery['message'] ?? null;
+        self::assertIsString($recoveryMessage);
+        self::assertStringContainsString('Unexpected git process', $recoveryMessage);
+        $finding = $this->findingFromExecution($execution);
+        self::assertSame('high', $finding['severity'] ?? null);
+    }
+
+    public function test_failed_dependency_checkpoint_skip_is_not_recorded_as_recovery_failure(): void
+    {
+        $result = $this->failedDependencyRun(new GitCheckpointFakeRunner, ['noGit' => true]);
+        $execution = $result->stepResults[1] ?? null;
+
+        self::assertTrue($result->isFailure());
+        self::assertSame(3, $result->exitCode);
+        self::assertNotNull($execution);
+        self::assertArrayNotHasKey('gitRecovery', $execution->result->data);
+        $finding = $this->findingFromExecution($execution);
+        self::assertSame('high', $finding['severity'] ?? null);
+    }
+
+    /** @return array<string, mixed> */
+    private function findingFromExecution(StepExecutionResult $execution): array
+    {
+        $findings = $execution->result->data['findings'] ?? null;
+        self::assertIsArray($findings);
+        $finding = $findings[0] ?? null;
+        self::assertIsArray($finding);
+
+        $stringKeyFinding = [];
+
+        foreach ($finding as $key => $value) {
+            if (is_string($key)) {
+                $stringKeyFinding[$key] = $value;
+            }
+        }
+
+        return $stringKeyFinding;
+    }
+
+    private function gitRecoveryStatus(StepExecutionResult $execution): ?string
+    {
+        $recovery = $execution->result->data['gitRecovery'] ?? null;
+        self::assertIsArray($recovery);
+        $status = $recovery['status'] ?? null;
+
+        return is_string($status) ? $status : null;
+    }
+
+    /** @param array<string, mixed> $options */
+    private function failedDependencyRun(GitCheckpointFakeRunner $runner, array $options = []): UpgradeRunResult
+    {
+        $steps = [];
+
+        foreach (UpgradePlan::canonicalStepNames() as $name) {
+            $steps[] = $name === 'dependencies' ? new GitDependencySolverFailureStep : new GitRunnerStep($name);
+        }
+
+        return (new UpgradeRunner(
+            new StateStore($this->projectDirectory),
+            $steps,
+            null,
+            new GitCheckpointService($runner),
+        ))->run(new UpgradePlan(10, 11), $options);
+    }
+
     /** @param array<string, mixed> $options */
     private function context(array $options = [], bool $planMode = false): UpgradeContext
     {
@@ -366,6 +692,28 @@ final class GitCheckpointServiceTest extends TestCase
             'git-test-run',
             $options,
         );
+    }
+
+    /** @return list<StepInterface> */
+    private function skeletonConflictSteps(bool $fail): array
+    {
+        $steps = [];
+
+        foreach (UpgradePlan::canonicalStepNames() as $name) {
+            $steps[] = $name === 'skeleton'
+                ? new GitSkeletonConflictStep($fail)
+                : new GitRunnerStep($name);
+        }
+
+        return $steps;
+    }
+
+    private function git(string ...$arguments): string
+    {
+        $process = new Process(['git', ...$arguments], $this->projectDirectory);
+        $process->mustRun();
+
+        return $process->getOutput();
     }
 
     private function processResult(int $exitCode, string $output = '', string $error = ''): ProcessResult
@@ -435,5 +783,64 @@ final class GitRunnerStep implements StepInterface
         return $this->stepName === 'dependencies'
             ? StepResult::successful(['composer.json'])
             : StepResult::successful();
+    }
+}
+
+/** @internal */
+final class GitSkeletonConflictStep implements StepInterface
+{
+    public function __construct(private readonly bool $fail) {}
+
+    public function name(): string
+    {
+        return 'skeleton';
+    }
+
+    public function execute(UpgradeContext $context): StepResult
+    {
+        if (! $this->fail) {
+            return StepResult::successful();
+        }
+
+        return StepResult::failed(
+            message: 'Skeleton synchronization has unresolved conflicts.',
+            changedFiles: ['config/Changed.php', 'config/Added.php', 'app/Customized.php'],
+            data: ['sync' => ['conflicts' => ['config/Changed.php']]],
+            exitCode: 4,
+        );
+    }
+}
+
+/** @internal */
+final class GitDependencySolverFailureStep implements StepInterface
+{
+    public function name(): string
+    {
+        return 'dependencies';
+    }
+
+    public function execute(UpgradeContext $context): StepResult
+    {
+        return StepResult::failed(
+            message: 'Composer solver dry-run failed.',
+            changedFiles: ['composer.json'],
+            data: [
+                'manifestMutated' => true,
+                'solverFailure' => true,
+                'findings' => [[
+                    'id' => 'dependency-solver-11',
+                    'ruleId' => 'laravelUpgrade.dependencySolver',
+                    'severity' => 'high',
+                    'laravelVersion' => 11,
+                    'file' => 'composer.json',
+                    'line' => 1,
+                    'message' => 'Composer solver blocker output.',
+                    'action' => 'Resolve the blocker and run continue.',
+                    'guideUrl' => 'https://getcomposer.org/doc/03-cli.md#prohibits',
+                ]],
+            ],
+            findingsCount: 1,
+            exitCode: 3,
+        );
     }
 }

@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace MuhammadSadeeq\LaravelUpgradesRector\Tests\Upgrade\Step;
 
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\StepExecutionResult;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\StrictUpgradePolicy;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Orchestrator\UpgradePlan;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRequest;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Process\ProcessRunner;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Report\UpgradeReportGenerator;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\StepResult;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\UpgradeContext;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\VerifyStep;
@@ -58,6 +61,187 @@ final class VerifyStepTest extends TestCase
         self::assertSame('about', $this->commandAt($checks, 3)[2] ?? null);
         self::assertSame('config:cache', $this->commandAt($checks, 5)[2] ?? null);
         self::assertSame('config:clear', $this->commandAt($checks, 6)[2] ?? null);
+    }
+
+    public function test_plan_defers_missing_php_without_reading_or_linting_a_virtual_file(): void
+    {
+        file_put_contents($this->projectDirectory.'/app/Existing.php', "<?php\n");
+        $runner = new VerifyStepFakeProcessRunner;
+
+        $result = $this->step($runner)->execute($this->context([
+            'changedFiles' => [
+                $this->projectDirectory.'/app/Existing.php',
+                $this->projectDirectory.'/app/Planned.php',
+            ],
+        ], true, 13));
+
+        self::assertTrue($result->isSuccessful(), $result->message);
+        self::assertSame([], $runner->requests);
+        self::assertFileDoesNotExist($this->projectDirectory.'/app/Planned.php');
+        $project = realpath($this->projectDirectory);
+        self::assertIsString($project);
+        self::assertSame([
+            $project.'/app/Planned.php',
+        ], $result->data['deferredFiles'] ?? null);
+        self::assertSame([$project.'/app/Existing.php'], $result->data['changedFiles'] ?? null);
+
+        $checks = $result->data['checks'] ?? null;
+        self::assertIsArray($checks);
+        self::assertSame('deferred', $this->checkById($checks, 'lint:app/Planned.php')['status'] ?? null);
+        self::assertSame(
+            'planned-file-not-created',
+            $this->checkById($checks, 'lint:app/Planned.php')['reason'] ?? null,
+        );
+        self::assertSame([], $result->data['changedClasses'] ?? null);
+    }
+
+    public function test_apply_records_deleted_files_and_still_runs_the_remaining_checks(): void
+    {
+        file_put_contents($this->projectDirectory.'/app/Thing.php', "<?php\nclass Thing {}\n");
+        $runner = new VerifyStepFakeProcessRunner(array_fill(0, 8, new ProcessResult([], 0, '{}')));
+
+        $result = $this->step($runner)->execute($this->context([
+            'changedFiles' => [
+                'app/Http/Kernel.php',
+                $this->projectDirectory.'/app/Providers/RouteServiceProvider.php',
+                'app/removed.stub',
+                'app/Thing.php',
+            ],
+        ], false, 13));
+
+        self::assertTrue($result->isSuccessful(), $result->message.' '.json_encode($result->data));
+        self::assertSame([], $result->data['findings'] ?? null);
+        self::assertSame([], $result->data['deferredFiles'] ?? null);
+        $project = realpath($this->projectDirectory);
+        self::assertSame([$project.'/app/Thing.php'], $result->data['changedFiles'] ?? null);
+        self::assertSame(['Thing'], $result->data['changedClasses'] ?? null);
+
+        $checks = $result->data['checks'] ?? null;
+        self::assertIsArray($checks);
+
+        foreach (['app/Http/Kernel.php', 'app/Providers/RouteServiceProvider.php', 'app/removed.stub'] as $path) {
+            $check = $this->checkById($checks, 'lint:'.$path);
+            self::assertSame('skipped', $check['status'] ?? null);
+            self::assertSame('deleted', $check['reason'] ?? null);
+        }
+
+        self::assertSame(
+            ['validate', '-l', '-r', 'about', 'route:list', 'config:cache', 'config:clear', 'test'],
+            array_map(
+                static fn (ProcessRequest $request): string => $request->arguments[1] === 'artisan'
+                    ? $request->arguments[2]
+                    : $request->arguments[1],
+                $runner->requests,
+            ),
+        );
+
+        $context = $this->context(['strict' => true], false, 13);
+        $reviewed = (new StrictUpgradePolicy)->review($context, 'verify', $result);
+        self::assertNotNull($reviewed);
+        self::assertTrue($reviewed->isSuccessful(), $reviewed->message);
+
+        $report = new UpgradeReportGenerator;
+        $report->recordStep($context, new StepExecutionResult('10-13', 10, 13, 'verify', $reviewed));
+        $report->generate($context);
+        self::assertFileExists($this->projectDirectory.'/UPGRADE-REPORT.md');
+    }
+
+    public function test_apply_rejects_uncontained_paths_whether_or_not_they_exist(): void
+    {
+        $outside = $this->projectDirectory.'-outside';
+        mkdir($outside);
+        file_put_contents($outside.'/existing.php', "<?php\n");
+        self::assertTrue(symlink($outside, $this->projectDirectory.'/app/escape'));
+        self::assertTrue(symlink($outside.'/missing.php', $this->projectDirectory.'/app/dangling.php'));
+
+        try {
+            foreach ([
+                '../outside.php',
+                'app/../outside.php',
+                'app/./new.php',
+                'app//new.php',
+                $outside.'/existing.php',
+                $outside.'/missing.php',
+                $this->projectDirectory.'-evil/new.php',
+                'app/escape/existing.php',
+                'app/escape/missing.php',
+                'app/escape/missing/new.php',
+                'app/dangling.php',
+                'composer.json/new.php',
+            ] as $path) {
+                $runner = new VerifyStepFakeProcessRunner;
+
+                $result = $this->step($runner)->execute($this->context(['changedFiles' => [$path]], false, 13));
+
+                self::assertTrue($result->isFailed(), 'Unexpectedly accepted '.$path);
+                self::assertSame('changed-file-containment', $result->data['check'] ?? null, $path);
+                self::assertSame([], $runner->requests);
+            }
+        } finally {
+            $this->removeDirectory($outside);
+        }
+    }
+
+    public function test_plan_rejects_missing_paths_with_traversal_or_symlink_escape(): void
+    {
+        self::assertTrue(symlink(sys_get_temp_dir(), $this->projectDirectory.'/app/escape'));
+        self::assertTrue(symlink(
+            $this->projectDirectory.'-missing-target',
+            $this->projectDirectory.'/app/dangling',
+        ));
+
+        foreach ([
+            '../outside.php',
+            'app/../outside.php',
+            'app/./new.php',
+            'app//new.php',
+            $this->projectDirectory.'-evil/new.php',
+            'app/escape/new.php',
+            'app/dangling/new.php',
+        ] as $path) {
+            $result = $this->step(new VerifyStepFakeProcessRunner)->execute($this->context([
+                'changedFiles' => [$path],
+            ], true, 13));
+
+            self::assertTrue($result->isFailed(), 'Unexpectedly accepted '.$path);
+            self::assertSame('changed-file-containment', $result->data['check'] ?? null);
+        }
+    }
+
+    public function test_plan_defers_a_missing_file_below_an_in_project_symlink(): void
+    {
+        self::assertTrue(symlink($this->projectDirectory.'/app', $this->projectDirectory.'/app/safe-link'));
+
+        $result = $this->step(new VerifyStepFakeProcessRunner)->execute($this->context([
+            'changedFiles' => ['app/safe-link/Planned.php'],
+        ], true, 13));
+
+        self::assertTrue($result->isSuccessful(), $result->message);
+        $project = realpath($this->projectDirectory);
+        self::assertIsString($project);
+        self::assertSame([
+            $project.'/app/safe-link/Planned.php',
+        ], $result->data['deferredFiles'] ?? null);
+    }
+
+    public function test_plan_keeps_existing_in_project_symlink_resolution(): void
+    {
+        file_put_contents($this->projectDirectory.'/app/Existing.php', "<?php\nclass Existing {}\n");
+        self::assertTrue(symlink(
+            $this->projectDirectory.'/app/Existing.php',
+            $this->projectDirectory.'/app/Linked.php',
+        ));
+
+        $result = $this->step(new VerifyStepFakeProcessRunner)->execute($this->context([
+            'changedFiles' => ['app/Linked.php'],
+        ], true, 13));
+
+        self::assertTrue($result->isSuccessful(), $result->message);
+        $project = realpath($this->projectDirectory);
+        self::assertIsString($project);
+        self::assertSame([$project.'/app/Existing.php'], $result->data['changedFiles'] ?? null);
+        self::assertSame(['Existing'], $result->data['changedClasses'] ?? null);
+        self::assertSame([], $result->data['deferredFiles'] ?? null);
     }
 
     public function test_apply_runs_all_successful_checks_in_order(): void
@@ -443,7 +627,13 @@ final class VerifyStepTest extends TestCase
                 continue;
             }
 
-            $fileInfo->isDir() ? rmdir($fileInfo->getPathname()) : unlink($fileInfo->getPathname());
+            if ($fileInfo->isLink()) {
+                unlink($fileInfo->getPathname());
+            } elseif ($fileInfo->isDir()) {
+                rmdir($fileInfo->getPathname());
+            } else {
+                unlink($fileInfo->getPathname());
+            }
         }
 
         rmdir($directory);

@@ -9,7 +9,7 @@ use Symfony\Component\Process\Process;
 /**
  * All composer.json mutations go through the Composer CLI so that
  * indentation, key order and trailing newlines are preserved by Composer's
- * own JsonManipulator (decision D1). This class never decodes/encodes
+ * own JsonManipulator. This class never decodes/encodes
  * composer.json for writing.
  */
 final class ComposerCli
@@ -66,7 +66,7 @@ final class ComposerCli
 
     public function validate(): ProcessResult
     {
-        return $this->capture(['validate', '--strict', '--no-check-lock']);
+        return $this->capture(ComposerProcessAdapter::validateArguments(checkLock: false));
     }
 
     public function updateDryRun(): ProcessResult
@@ -88,7 +88,7 @@ final class ComposerCli
             array_merge([$this->resolveComposerBinary()], $arguments),
             $this->workingDirectory
         );
-        $process->setTimeout(300);
+        $process->setTimeout(ComposerProcessAdapter::TIMEOUT_SECONDS);
         $process->mustRun();
     }
 
@@ -103,7 +103,7 @@ final class ComposerCli
             array_merge([$this->resolveComposerBinary()], $arguments),
             $this->workingDirectory
         );
-        $process->setTimeout(300);
+        $process->setTimeout(ComposerProcessAdapter::TIMEOUT_SECONDS);
         $process->run();
 
         return new ProcessResult(

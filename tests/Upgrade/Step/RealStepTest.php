@@ -226,8 +226,8 @@ final class RealStepTest extends TestCase
         $requireDev = $runner->manifest['require-dev'] ?? null;
         self::assertIsArray($require);
         self::assertIsArray($requireDev);
-        self::assertSame('^11.0.0', $require['laravel/framework'] ?? null);
-        self::assertSame('^10.1.0', $requireDev['phpunit/phpunit'] ?? null);
+        self::assertSame('^10.0 || ^11.0.0', $require['laravel/framework'] ?? null);
+        self::assertSame('^9.0 || ^10.1.0', $requireDev['phpunit/phpunit'] ?? null);
         self::assertDirectoryDoesNotExist($runner->workingDirectory);
         self::assertSame(file_get_contents($this->workingDirectory.'/composer.json'), '{"require":{"laravel/framework":"^10.0"},"require-dev":{"phpunit/phpunit":"^9.0"}}');
     }
@@ -248,8 +248,8 @@ final class RealStepTest extends TestCase
         self::assertIsArray($require);
         self::assertIsArray($requireDev);
         self::assertSame('^8.2.0', $require['php'] ?? null);
-        self::assertSame('^11.0.0', $require['laravel/framework'] ?? null);
-        self::assertSame('^8.1.0', $requireDev['nunomaduro/collision'] ?? null);
+        self::assertSame('^10.0 || ^11.0.0', $require['laravel/framework'] ?? null);
+        self::assertSame('^7.0 || ^8.1.0', $requireDev['nunomaduro/collision'] ?? null);
         self::assertTrue($runner->lockExisted);
         self::assertDirectoryDoesNotExist($runner->workingDirectory);
     }
@@ -469,6 +469,84 @@ JSON);
         self::assertSame('validate', $runner->requests[1]->arguments[1]);
         self::assertSame('update', $runner->requests[2]->arguments[1]);
         self::assertContains('--dry-run', $runner->requests[2]->arguments);
+    }
+
+    public function test_solver_failure_captures_why_not_diagnostics_and_a_high_manual_action(): void
+    {
+        $runner = new FakeProcessRunner([
+            new ProcessResult([], 0, 'required'),
+            new ProcessResult([], 0, 'valid'),
+            new ProcessResult([], 3, 'solver blocker: package conflict'),
+            new ProcessResult([], 1, 'framework blocker: acme/package requires laravel/framework <11'),
+            new ProcessResult([], 1, 'php blocker: current platform is PHP 8.1'),
+        ]);
+
+        $result = $this->dependencyStep($runner)->execute($this->context());
+
+        self::assertTrue($result->isFailed());
+        self::assertSame(3, $result->exitCode);
+        self::assertSame(['composer.json'], $result->changedFiles);
+        self::assertTrue($result->data['manifestMutated'] ?? false);
+        self::assertTrue($result->data['solverFailure'] ?? false);
+        self::assertCount(5, $runner->requests);
+        self::assertSame('why-not', $runner->requests[3]->arguments[1] ?? null);
+        self::assertSame(['laravel/framework', '^11.0'], array_slice($runner->requests[3]->arguments, 2, 2));
+        self::assertSame(['php', '8.2.0'], array_slice($runner->requests[4]->arguments, 2, 2));
+
+        $findings = $result->data['findings'] ?? null;
+        self::assertIsArray($findings);
+        self::assertCount(1, $findings);
+        $finding = $findings[0] ?? null;
+        self::assertIsArray($finding);
+        self::assertSame('high', $finding['severity'] ?? null);
+        $findingMessage = $finding['message'] ?? null;
+        self::assertIsString($findingMessage);
+        self::assertStringContainsString('solver blocker', $findingMessage);
+        self::assertStringContainsString('framework blocker', $findingMessage);
+        $findingAction = $finding['action'] ?? null;
+        self::assertIsString($findingAction);
+        self::assertStringContainsString('continue', $findingAction);
+    }
+
+    public function test_solver_diagnostics_bound_large_composer_output_before_persisting_it(): void
+    {
+        $solverOutput = 'solver blocker '.str_repeat('x', 50000);
+        $frameworkOutput = 'framework blocker '.str_repeat('y', 50000);
+        $phpOutput = 'php blocker '.str_repeat('z', 50000);
+        $runner = new FakeProcessRunner([
+            new ProcessResult([], 0, 'required'),
+            new ProcessResult([], 0, 'valid'),
+            new ProcessResult([], 3, $solverOutput, $solverOutput),
+            new ProcessResult([], 1, $frameworkOutput, $frameworkOutput),
+            new ProcessResult([], 1, $phpOutput, $phpOutput),
+        ]);
+
+        $result = $this->dependencyStep($runner)->execute($this->context());
+
+        self::assertTrue($result->isFailed());
+        self::assertSame(3, $result->exitCode);
+        $diagnostics = $result->data['dependencyDiagnostics'] ?? null;
+        self::assertIsArray($diagnostics);
+        self::assertCount(2, $diagnostics);
+
+        foreach ($diagnostics as $diagnostic) {
+            self::assertIsArray($diagnostic);
+            $output = $diagnostic['output'] ?? null;
+            self::assertIsString($output);
+            self::assertLessThanOrEqual(8192, strlen($output));
+            self::assertStringContainsString('[truncated]', $output);
+        }
+
+        $frameworkDiagnostic = $diagnostics[0] ?? null;
+        self::assertIsArray($frameworkDiagnostic);
+        $frameworkDiagnosticOutput = $frameworkDiagnostic['output'] ?? null;
+        self::assertIsString($frameworkDiagnosticOutput);
+        self::assertStringContainsString('framework blocker', $frameworkDiagnosticOutput);
+        $phpDiagnostic = $diagnostics[1] ?? null;
+        self::assertIsArray($phpDiagnostic);
+        $phpDiagnosticOutput = $phpDiagnostic['output'] ?? null;
+        self::assertIsString($phpDiagnosticOutput);
+        self::assertStringContainsString('php blocker', $phpDiagnosticOutput);
     }
 
     public function test_install_is_skipped_in_plan_mode_and_when_disabled(): void

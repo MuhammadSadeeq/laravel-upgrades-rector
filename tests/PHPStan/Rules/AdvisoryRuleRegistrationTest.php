@@ -32,6 +32,7 @@ final class AdvisoryRuleRegistrationTest extends TestCase
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\CashierSubscriptionCancelEndsTrialRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\PassportRoutesRemovedRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\CarbonUntypedDiffRule',
+            'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\CarbonFormatLocalizedRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\AfterCommitWithSyncQueueRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\MariaDbUuidColumnRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\FloatPrecisionDroppedRule',
@@ -39,6 +40,9 @@ final class AdvisoryRuleRegistrationTest extends TestCase
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\DiffForHumansOptionsRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\CarbonIntervalFloatSupportRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\SetTestNowCopySemanticsRule',
+            'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\CarbonIntervalEmptyDefaultRule',
+            'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\CarbonSignedFloatDiffAliasRule',
+            'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\CarbonUnitValueRule',
         ];
 
         self::assertSame($expected, $classes);
@@ -164,6 +168,8 @@ final class AdvisoryRuleRegistrationTest extends TestCase
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\PasswordResetSubjectRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\PaginationDefaultViewRule',
             'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\ArrayFirstLastPolyfillRule',
+            'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\NestedWhereGlobalScopeRemovalRule',
+            'MuhammadSadeeq\\LaravelUpgradesRector\\PHPStan\\Rules\\LocalScopeRemovesGlobalScopeRule',
         ];
 
         self::assertSame($expected, $classes);

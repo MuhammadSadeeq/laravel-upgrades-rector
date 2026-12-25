@@ -72,6 +72,14 @@
         "file": "config/services.php"
     },
     {
+        "ruleId": "laravelUpgrade.contractTodo",
+        "file": "app/Database/MyConnection.php"
+    },
+    {
+        "ruleId": "laravelUpgrade.contractTodo",
+        "file": "app/Mail/MyMailer.php"
+    },
+    {
         "ruleId": "laravelUpgrade.databaseDrivers",
         "file": "config/database.php"
     },
@@ -260,11 +268,11 @@
         "file": "routes/web.php"
     },
     {
-        "ruleId": "laravelUpgrade.spatialGeographyReview",
-        "file": "database/migrations/2024_01_01_000000_create_places_table.php"
+        "ruleId": "laravelUpgrade.skeletonStructurePreserved",
+        "file": "bootstrap/app.php"
     },
     {
-        "ruleId": "variable.undefined",
-        "file": "routes/console.php"
+        "ruleId": "laravelUpgrade.spatialGeographyReview",
+        "file": "database/migrations/2024_01_01_000000_create_places_table.php"
     }
 ]

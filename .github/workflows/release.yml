@@ -8,26 +8,42 @@ on:
     # Manual runs from a branch validate metadata only. Dispatch from a tag
     # ref to also validate the annotated tag object and that it points to HEAD.
 
+concurrency:
+  group: release-validation-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
 jobs:
   validate:
     runs-on: ubuntu-latest
+    env:
+      COMPOSER_NO_BLOCKING: '1'
+      COMPOSER_NO_AUDIT: '1'
 
     steps:
       - name: Checkout code and tag objects
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # check-release verifies that an annotated tag resolves to HEAD.
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
         with:
-          php-version: '8.3'
+          # The committed Laravel 13 lock is resolved for PHP >= 8.4.1;
+          # setup-php's 8.4 channel tracks the current patched 8.4 release.
+          php-version: '8.4'
           extensions: dom, curl, libxml, mbstring, zip, sqlite3
           coverage: none
 
       - name: Install dependencies
         run: composer install --prefer-dist --no-interaction --no-progress
+
+      - name: Install Laravel framework test environments
+        run: composer setup-envs
 
       - name: Validate release metadata and tag
         run: composer check-release

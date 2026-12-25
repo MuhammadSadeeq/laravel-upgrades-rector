@@ -84,4 +84,10 @@ final class UpgradePlanTest extends TestCase
         $this->expectException(InvalidArgumentException::class);
         new UpgradePlan(10, 11, false, null, 'verify');
     }
+
+    public function test_from_step_cannot_start_after_verify(): void
+    {
+        $this->expectException(InvalidArgumentException::class);
+        new UpgradePlan(10, 11, false, 'commit');
+    }
 }

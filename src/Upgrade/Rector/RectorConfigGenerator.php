@@ -7,9 +7,8 @@ namespace MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Rector;
 use RuntimeException;
 
 /**
- * Generates the per-run Rector configuration used by the orchestrator
- * (decision D11): absolute project paths, target set, PHP
- * version, optional Larastan and a project-local cache directory.
+ * Generates the per-run Rector configuration used by the orchestrator:
+ * absolute project paths, target set, PHP version, optional Larastan and a project-local cache directory.
  *
  * The generated file is written to .laravel-upgrade/rector-<major>.php so
  * users can inspect and re-run it with plain `vendor/bin/rector`.

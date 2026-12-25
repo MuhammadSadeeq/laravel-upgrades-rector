@@ -17,7 +17,9 @@ use SplFileInfo;
  * - no `new Name('With\Backslashes')` — relative/mangled FQCNs silently
  *   produce wrong ::class resolution in namespaced files; use FullyQualified;
  * - no legacy php-parser AST constructs (Class_::MODIFIER_* constants,
- *   PropertyProperty nodes).
+ *   PropertyProperty nodes);
+ * - no `$this->file` in rules: AbstractRector dropped that property within the
+ *   supported Rector range; use getFile().
  */
 final class CodeStyleGatesTest extends TestCase
 {
@@ -34,14 +36,11 @@ final class CodeStyleGatesTest extends TestCase
                 $lineNo = $index + 1;
 
                 if (str_contains($line, 'ORIGINAL_NODE') && str_contains($line, 'null')) {
-                    // The only allowed mention is the explanatory docblock in CommentInserter.
-                    if (! str_contains($relative, 'CommentInserter.php')) {
-                        $violations[] = sprintf(
-                            '%s:%d ORIGINAL_NODE must never be nulled (causes reprint churn).',
-                            $relative,
-                            $lineNo
-                        );
-                    }
+                    $violations[] = sprintf(
+                        '%s:%d ORIGINAL_NODE must never be nulled (causes reprint churn).',
+                        $relative,
+                        $lineNo
+                    );
                 }
 
                 foreach ($this->backslashNameLiterals($line) as $literal) {
@@ -69,7 +68,7 @@ final class CodeStyleGatesTest extends TestCase
     public function test_shipped_code_does_not_reference_internal_planning_documents(): void
     {
         $violations = [];
-        $pattern = '/\bP[0-7]-[0-9]{2}\b|\b[Pp]hase [0-7]\b|UPGRADE-PLATFORM-PLAN|plan-progress|\bAppendix [A-G]\b|\(plan /';
+        $pattern = '/\bP[0-7]-[0-9]{2}\b|\b[Pp]hase [0-7]\b|UPGRADE-PLATFORM-PLAN|plan-progress|\bAppendix [A-G]\b|\bdecision D[0-9]+\b|\(plan /';
 
         $paths = [];
 
@@ -112,6 +111,25 @@ final class CodeStyleGatesTest extends TestCase
                 $this->relative($file).' must report advisories outside the default Rector output.'
             );
         }
+    }
+
+    public function test_rector_rules_access_the_current_file_through_get_file(): void
+    {
+        $violations = [];
+
+        foreach ($this->srcFiles('src/Rector') as $file) {
+            foreach (file($file->getPathname()) ?: [] as $index => $line) {
+                if (preg_match('/\$this->file\b/', $line) === 1) {
+                    $violations[] = sprintf(
+                        '%s:%d uses $this->file, which newer Rector releases no longer define; use $this->getFile().',
+                        $this->relative($file),
+                        $index + 1
+                    );
+                }
+            }
+        }
+
+        self::assertSame([], $violations, implode("\n", $violations));
     }
 
     public function test_composer_test_script_covers_every_environment(): void

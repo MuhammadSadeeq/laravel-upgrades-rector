@@ -12,6 +12,7 @@ use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Skeleton\SkeletonRepository;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Skeleton\SkeletonStep;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\SkeletonSyncStep;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Step\UpgradeContext;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
 final class SkeletonStepTest extends TestCase
@@ -216,6 +217,84 @@ final class SkeletonStepTest extends TestCase
         ));
     }
 
+    /** @param array{0: int, 1: int} $transition */
+    #[DataProvider('supportedTransitions')]
+    public function test_repository_maintenance_files_are_never_copied_for_any_supported_transition(array $transition): void
+    {
+        [$fromMajor, $targetMajor] = $transition;
+        $root = $this->tmpDir.'/repository-files-'.$fromMajor.'-'.$targetMajor;
+        mkdir($root.'/'.$fromMajor, 0777, true);
+        mkdir($root.'/'.$targetMajor, 0777, true);
+        file_put_contents($root.'/MANIFEST.json', json_encode([
+            (string) $fromMajor => ['complete' => true],
+            (string) $targetMajor => ['complete' => true],
+        ], JSON_THROW_ON_ERROR));
+
+        $maintenance = [
+            'CHANGELOG.md',
+            'AGENTS.md',
+            '.npmrc',
+            '.github/dependabot.yml',
+            '.github/workflows/ci.yml',
+        ];
+
+        foreach ($maintenance as $relative) {
+            $fromContents = 'from '.$relative."\n";
+            $targetContents = 'target '.$relative."\n";
+            $this->writeRelative($root.'/'.$fromMajor, $relative, $fromContents);
+            $this->writeRelative($root.'/'.$targetMajor, $relative, $targetContents);
+            $this->writeRelative($this->tmpDir, $relative, 'project '.$relative."\n");
+        }
+
+        $removedMaintenance = '.github/workflows/removed-'.$fromMajor.'.yml';
+        $this->writeRelative($root.'/'.$fromMajor, $removedMaintenance, 'removed workflow\n');
+        $this->writeRelative($this->tmpDir, $removedMaintenance, 'project removed workflow\n');
+
+        $newMaintenance = '.github/workflows/new-'.$targetMajor.'.yml';
+        $this->writeRelative($root.'/'.$targetMajor, $newMaintenance, 'new workflow\n');
+
+        $renamedMaintenance = 'CLAUDE.md';
+        $renamedTarget = 'docs/CLAUDE.md';
+        $this->writeRelative($root.'/'.$fromMajor, $renamedMaintenance, 'renamed repository file\n');
+        $this->writeRelative($root.'/'.$targetMajor, $renamedTarget, 'renamed repository file\n');
+        $this->writeRelative($this->tmpDir, $renamedMaintenance, "project renamed repository file\n");
+
+        $legitimateModified = 'public/index.php';
+        $this->writeRelative($root.'/'.$fromMajor, $legitimateModified, "<?php\n// from\n");
+        $this->writeRelative($root.'/'.$targetMajor, $legitimateModified, "<?php\n// target\n");
+        $this->writeRelative($this->tmpDir, $legitimateModified, "<?php\n// from\n");
+
+        $result = (new SkeletonStep(new SkeletonRepository($root)))->syncProject(
+            $this->tmpDir,
+            $fromMajor,
+            $targetMajor,
+        );
+
+        foreach ($maintenance as $relative) {
+            self::assertSame('project '.$relative."\n", file_get_contents($this->tmpDir.'/'.$relative));
+        }
+
+        self::assertFileDoesNotExist($this->tmpDir.'/'.$newMaintenance);
+        self::assertNotContains($newMaintenance, $result['changed']);
+        self::assertNotContains($newMaintenance, $result['added']);
+        self::assertNotContains($removedMaintenance, $result['removed']);
+        self::assertNotContains('CHANGELOG.md', $result['modified']);
+        self::assertNotContains('.github/workflows/ci.yml', $result['modified']);
+        self::assertArrayNotHasKey($renamedMaintenance, $result['renamed']);
+        self::assertNotContains($renamedTarget, $result['renamed']);
+        self::assertContains($legitimateModified, $result['modified']);
+    }
+
+    /**
+     * @return iterable<string, array{array{0: int, 1: int}}>
+     */
+    public static function supportedTransitions(): iterable
+    {
+        yield '10 to 11' => [[10, 11]];
+        yield '11 to 12' => [[11, 12]];
+        yield '12 to 13' => [[12, 13]];
+    }
+
     public function test_a_migration_changed_upstream_is_not_copied_into_a_project_that_lacks_it(): void
     {
         // A migration absent from the project was deliberately skipped by an
@@ -311,6 +390,304 @@ final class SkeletonStepTest extends TestCase
         $artifact = $this->tmpDir.'/.laravel-upgrade/merge/custom.txt.merged';
         self::assertFileExists($artifact);
         self::assertSame(0644, fileperms($artifact) & 0777);
+    }
+
+    public function test_generic_conflict_resolution_artifact_is_applied_on_continue_and_then_is_idempotent(): void
+    {
+        $root = $this->tmpDir.'/resolution-snapshots';
+        mkdir($root.'/10', 0777, true);
+        mkdir($root.'/11', 0777, true);
+        file_put_contents($root.'/MANIFEST.json', json_encode([
+            '10' => ['complete' => true],
+            '11' => ['complete' => true],
+        ], JSON_THROW_ON_ERROR));
+        file_put_contents($root.'/10/custom.txt', "base\n");
+        file_put_contents($root.'/11/custom.txt', "target\n");
+        file_put_contents($this->tmpDir.'/custom.txt', "project\n");
+
+        $step = new SkeletonStep(new SkeletonRepository($root));
+        $first = $step->syncProject($this->tmpDir, 10, 11);
+        $artifact = $this->tmpDir.'/.laravel-upgrade/merge/custom.txt.merged';
+
+        self::assertSame(['custom.txt'], $first['conflicts']);
+        self::assertFileExists($artifact);
+        self::assertFileExists($artifact.'.json');
+        self::assertStringContainsString('<<<<<<<', (string) file_get_contents($artifact));
+
+        file_put_contents($artifact, "project and target\n");
+        $second = $step->syncProject($this->tmpDir, 10, 11);
+
+        self::assertSame([], $second['conflicts']);
+        self::assertContains('custom.txt', $second['changed']);
+        self::assertSame("project and target\n", file_get_contents($this->tmpDir.'/custom.txt'));
+        self::assertFileDoesNotExist($artifact);
+        self::assertFileExists($artifact.'.json');
+
+        $afterResolution = $this->fileContents($this->tmpDir);
+        $third = $step->syncProject($this->tmpDir, 10, 11);
+
+        self::assertSame([], $third['changed']);
+        self::assertSame([], $third['conflicts']);
+        self::assertSame($afterResolution, $this->fileContents($this->tmpDir));
+
+        mkdir($root.'/12', 0777, true);
+        file_put_contents($root.'/12/custom.txt', "target 12\n");
+        file_put_contents($root.'/MANIFEST.json', json_encode([
+            '10' => ['complete' => true],
+            '11' => ['complete' => true],
+            '12' => ['complete' => true],
+        ], JSON_THROW_ON_ERROR));
+        $later = $step->syncProject($this->tmpDir, 11, 12);
+
+        self::assertSame(['custom.txt'], $later['conflicts']);
+        self::assertFileExists($artifact);
+        self::assertStringContainsString('"targetMajor": 12', (string) file_get_contents($artifact.'.json'));
+    }
+
+    public function test_pending_resolution_blocks_when_the_project_file_is_deleted(): void
+    {
+        $root = $this->tmpDir.'/deleted-project-resolution-snapshots';
+        mkdir($root.'/10', 0777, true);
+        mkdir($root.'/11', 0777, true);
+        file_put_contents($root.'/MANIFEST.json', json_encode([
+            '10' => ['complete' => true],
+            '11' => ['complete' => true],
+        ], JSON_THROW_ON_ERROR));
+        file_put_contents($root.'/10/custom.txt', "base\n");
+        file_put_contents($root.'/11/custom.txt', "target\n");
+        file_put_contents($this->tmpDir.'/custom.txt', '');
+
+        $step = new SkeletonStep(new SkeletonRepository($root));
+        $step->syncProject($this->tmpDir, 10, 11);
+        $artifact = $this->tmpDir.'/.laravel-upgrade/merge/custom.txt.merged';
+        $artifactBefore = file_get_contents($artifact);
+        $metadataBefore = file_get_contents($artifact.'.json');
+        self::assertIsString($artifactBefore);
+        self::assertIsString($metadataBefore);
+
+        self::assertTrue(unlink($this->tmpDir.'/custom.txt'));
+        $result = $step->syncProject($this->tmpDir, 10, 11, new FindingCollector);
+
+        self::assertSame(['custom.txt'], $result['conflicts']);
+        self::assertFileDoesNotExist($this->tmpDir.'/custom.txt');
+        self::assertSame($artifactBefore, file_get_contents($artifact));
+        self::assertSame($metadataBefore, file_get_contents($artifact.'.json'));
+    }
+
+    public function test_applied_receipt_for_an_unchanged_path_does_not_block_a_later_transition(): void
+    {
+        $root = $this->tmpDir.'/receipt-resolution-snapshots';
+        mkdir($root.'/10', 0777, true);
+        mkdir($root.'/11', 0777, true);
+        mkdir($root.'/12', 0777, true);
+        file_put_contents($root.'/MANIFEST.json', json_encode([
+            '10' => ['complete' => true],
+            '11' => ['complete' => true],
+            '12' => ['complete' => true],
+        ], JSON_THROW_ON_ERROR));
+        file_put_contents($root.'/10/stable.txt', "base\n");
+        file_put_contents($root.'/11/stable.txt', "target\n");
+        file_put_contents($root.'/12/stable.txt', "target\n");
+        file_put_contents($this->tmpDir.'/stable.txt', "project\n");
+
+        $step = new SkeletonStep(new SkeletonRepository($root));
+        $first = $step->syncProject($this->tmpDir, 10, 11);
+        self::assertSame(['stable.txt'], $first['conflicts']);
+        $artifact = $this->tmpDir.'/.laravel-upgrade/merge/stable.txt.merged';
+        file_put_contents($artifact, "resolved\n");
+        self::assertSame([], $step->syncProject($this->tmpDir, 10, 11)['conflicts']);
+
+        $later = $step->syncProject($this->tmpDir, 11, 12);
+
+        self::assertSame([], $later['conflicts']);
+        self::assertSame([], $later['changed']);
+        self::assertSame("resolved\n", file_get_contents($this->tmpDir.'/stable.txt'));
+        self::assertFileDoesNotExist($artifact);
+        self::assertFileExists($artifact.'.json');
+    }
+
+    public function test_pending_resolution_blocks_when_the_target_file_is_removed(): void
+    {
+        $root = $this->tmpDir.'/deleted-target-resolution-snapshots';
+        mkdir($root.'/10', 0777, true);
+        mkdir($root.'/11', 0777, true);
+        file_put_contents($root.'/MANIFEST.json', json_encode([
+            '10' => ['complete' => true],
+            '11' => ['complete' => true],
+        ], JSON_THROW_ON_ERROR));
+        file_put_contents($root.'/10/custom.txt', "base\n");
+        file_put_contents($root.'/11/custom.txt', "target\n");
+        file_put_contents($this->tmpDir.'/custom.txt', "project\n");
+
+        $step = new SkeletonStep(new SkeletonRepository($root));
+        $step->syncProject($this->tmpDir, 10, 11);
+        $artifact = $this->tmpDir.'/.laravel-upgrade/merge/custom.txt.merged';
+        $artifactBefore = file_get_contents($artifact);
+        $metadataBefore = file_get_contents($artifact.'.json');
+        self::assertIsString($artifactBefore);
+        self::assertIsString($metadataBefore);
+
+        self::assertTrue(unlink($root.'/11/custom.txt'));
+        $result = $step->syncProject($this->tmpDir, 10, 11, new FindingCollector);
+
+        self::assertSame(['custom.txt'], $result['conflicts']);
+        self::assertSame("project\n", file_get_contents($this->tmpDir.'/custom.txt'));
+        self::assertSame($artifactBefore, file_get_contents($artifact));
+        self::assertSame($metadataBefore, file_get_contents($artifact.'.json'));
+    }
+
+    public function test_noop_resolution_is_consumed_without_reporting_a_changed_project_file(): void
+    {
+        $root = $this->tmpDir.'/noop-resolution-snapshots';
+        mkdir($root.'/10', 0777, true);
+        mkdir($root.'/11', 0777, true);
+        file_put_contents($root.'/MANIFEST.json', json_encode([
+            '10' => ['complete' => true],
+            '11' => ['complete' => true],
+        ], JSON_THROW_ON_ERROR));
+        file_put_contents($root.'/10/custom.txt', "base\n");
+        file_put_contents($root.'/11/custom.txt', "target\n");
+        file_put_contents($this->tmpDir.'/custom.txt', "project\n");
+
+        $step = new SkeletonStep(new SkeletonRepository($root));
+        $step->syncProject($this->tmpDir, 10, 11);
+        $artifact = $this->tmpDir.'/.laravel-upgrade/merge/custom.txt.merged';
+        file_put_contents($artifact, "project\n");
+
+        $result = $step->syncProject($this->tmpDir, 10, 11);
+
+        self::assertSame([], $result['conflicts']);
+        self::assertSame([], $result['changed']);
+        self::assertSame("project\n", file_get_contents($this->tmpDir.'/custom.txt'));
+        self::assertFileDoesNotExist($artifact);
+        self::assertFileExists($artifact.'.json');
+    }
+
+    public function test_dry_run_resolution_does_not_write_project_or_retire_the_artifact(): void
+    {
+        $root = $this->tmpDir.'/dry-run-resolved-snapshots';
+        mkdir($root.'/10', 0777, true);
+        mkdir($root.'/11', 0777, true);
+        file_put_contents($root.'/MANIFEST.json', json_encode([
+            '10' => ['complete' => true],
+            '11' => ['complete' => true],
+        ], JSON_THROW_ON_ERROR));
+        file_put_contents($root.'/10/custom.txt', "base\n");
+        file_put_contents($root.'/11/custom.txt', "target\n");
+        file_put_contents($this->tmpDir.'/custom.txt', "project\n");
+
+        $step = new SkeletonStep(new SkeletonRepository($root));
+        $step->syncProject($this->tmpDir, 10, 11);
+        $artifact = $this->tmpDir.'/.laravel-upgrade/merge/custom.txt.merged';
+        file_put_contents($artifact, "resolved\n");
+        $beforeProject = file_get_contents($this->tmpDir.'/custom.txt');
+        $beforeArtifact = file_get_contents($artifact);
+        $beforeMetadata = file_get_contents($artifact.'.json');
+
+        $result = $step->syncProject($this->tmpDir, 10, 11, new FindingCollector, true);
+
+        self::assertSame([], $result['conflicts']);
+        self::assertSame(['custom.txt'], $result['changed']);
+        self::assertSame($beforeProject, file_get_contents($this->tmpDir.'/custom.txt'));
+        self::assertSame($beforeArtifact, file_get_contents($artifact));
+        self::assertSame($beforeMetadata, file_get_contents($artifact.'.json'));
+    }
+
+    public function test_stale_resolution_is_not_consumed_or_overwritten_when_project_changed(): void
+    {
+        $root = $this->tmpDir.'/stale-resolution-snapshots';
+        mkdir($root.'/10', 0777, true);
+        mkdir($root.'/11', 0777, true);
+        file_put_contents($root.'/MANIFEST.json', json_encode([
+            '10' => ['complete' => true],
+            '11' => ['complete' => true],
+        ], JSON_THROW_ON_ERROR));
+        file_put_contents($root.'/10/custom.txt', "base\n");
+        file_put_contents($root.'/11/custom.txt', "target\n");
+        file_put_contents($this->tmpDir.'/custom.txt', "project\n");
+
+        $step = new SkeletonStep(new SkeletonRepository($root));
+        $step->syncProject($this->tmpDir, 10, 11);
+        $artifact = $this->tmpDir.'/.laravel-upgrade/merge/custom.txt.merged';
+        $metadata = $artifact.'.json';
+        file_put_contents($artifact, "submitted resolution\n");
+        file_put_contents($this->tmpDir.'/custom.txt', "independent project edit\n");
+        $collector = new FindingCollector;
+
+        $result = $step->syncProject($this->tmpDir, 10, 11, $collector);
+
+        self::assertSame(['custom.txt'], $result['conflicts']);
+        self::assertSame("independent project edit\n", file_get_contents($this->tmpDir.'/custom.txt'));
+        self::assertSame("submitted resolution\n", file_get_contents($artifact));
+        self::assertStringContainsString('move it and its .json provenance sidecar', $collector->all()[0]->action);
+
+        file_put_contents($metadata, '{not json');
+        $malformed = $step->syncProject($this->tmpDir, 10, 11, new FindingCollector);
+
+        self::assertSame(['custom.txt'], $malformed['conflicts']);
+        self::assertSame("submitted resolution\n", file_get_contents($artifact));
+
+        file_put_contents($metadata, '{}');
+        self::assertTrue(unlink($artifact));
+        $missingArtifact = $step->syncProject($this->tmpDir, 10, 11, new FindingCollector);
+
+        self::assertSame(['custom.txt'], $missingArtifact['conflicts']);
+        self::assertFileDoesNotExist($artifact);
+        self::assertFileExists($metadata);
+    }
+
+    public function test_resolution_with_markers_remains_blocking(): void
+    {
+        $root = $this->tmpDir.'/marker-resolution-snapshots';
+        mkdir($root.'/10', 0777, true);
+        mkdir($root.'/11', 0777, true);
+        file_put_contents($root.'/MANIFEST.json', json_encode([
+            '10' => ['complete' => true],
+            '11' => ['complete' => true],
+        ], JSON_THROW_ON_ERROR));
+        file_put_contents($root.'/10/custom.txt', "base\n");
+        file_put_contents($root.'/11/custom.txt', "target\n");
+        file_put_contents($this->tmpDir.'/custom.txt', "project\n");
+
+        $step = new SkeletonStep(new SkeletonRepository($root));
+        $step->syncProject($this->tmpDir, 10, 11);
+        $artifact = $this->tmpDir.'/.laravel-upgrade/merge/custom.txt.merged';
+        $markers = "  ||||||| base\r\nproject\r\n  =======\r\n target\r\n>>>>>>> theirs\r\n";
+        file_put_contents($artifact, $markers);
+
+        $result = $step->syncProject($this->tmpDir, 10, 11);
+
+        self::assertSame(['custom.txt'], $result['conflicts']);
+        self::assertSame("project\n", file_get_contents($this->tmpDir.'/custom.txt'));
+        self::assertSame($markers, file_get_contents($artifact));
+    }
+
+    public function test_dry_run_conflict_preview_writes_neither_resolution_artifact_nor_project(): void
+    {
+        $root = $this->tmpDir.'/dry-run-resolution-snapshots';
+        mkdir($root.'/10', 0777, true);
+        mkdir($root.'/11', 0777, true);
+        file_put_contents($root.'/MANIFEST.json', json_encode([
+            '10' => ['complete' => true],
+            '11' => ['complete' => true],
+        ], JSON_THROW_ON_ERROR));
+        file_put_contents($root.'/10/custom.txt', "base\n");
+        file_put_contents($root.'/11/custom.txt', "target\n");
+        file_put_contents($this->tmpDir.'/custom.txt', "project\n");
+        $before = $this->fileContents($this->tmpDir);
+
+        $result = (new SkeletonStep(new SkeletonRepository($root)))->syncProject(
+            $this->tmpDir,
+            10,
+            11,
+            new FindingCollector,
+            true,
+        );
+
+        self::assertSame(['custom.txt'], $result['conflicts']);
+        self::assertSame($before, $this->fileContents($this->tmpDir));
+        self::assertFileDoesNotExist($this->tmpDir.'/.laravel-upgrade/merge/custom.txt.merged');
+        self::assertFileDoesNotExist($this->tmpDir.'/.laravel-upgrade/merge/custom.txt.merged.json');
     }
 
     public function test_public_artisan_and_test_case_use_three_way_sync_but_application_and_feature_tests_are_excluded(): void
@@ -711,6 +1088,13 @@ final class SkeletonStepTest extends TestCase
         ksort($contents);
 
         return $contents;
+    }
+
+    private function writeRelative(string $directory, string $relative, string $contents): void
+    {
+        $path = $directory.'/'.$relative;
+        self::assertTrue(is_dir(dirname($path)) || mkdir(dirname($path), 0777, true));
+        self::assertNotFalse(file_put_contents($path, $contents));
     }
 
     private function copyDirectory(string $source, string $destination): void

@@ -90,6 +90,31 @@ final class UpgradeRunnerTest extends TestCase
         ))));
     }
 
+    public function test_resume_at_a_later_transition_does_not_reapply_the_original_from_step(): void
+    {
+        $store = new StateStore($this->workingDirectory);
+        $initialSteps = $this->steps('dependencies', failureFrom: 11);
+        $initial = (new UpgradeRunner($store, $initialSteps))->run(
+            new UpgradePlan(10, 13, false, 'code'),
+        );
+
+        self::assertTrue($initial->isFailure());
+        self::assertSame('11->12', $initial->failedTransition);
+        $state = $store->load();
+        self::assertIsArray($state);
+        self::assertSame('10->11', $state['fromStepTransition'] ?? null);
+        self::assertSame(11, $state['currentMajor'] ?? null);
+
+        $resumedSteps = $this->steps();
+        $resumed = (new UpgradeRunner($store, $resumedSteps))->run(new UpgradePlan(11, 13));
+
+        self::assertTrue($resumed->success);
+        self::assertSame(['11->12', '12->13'], $resumed->completedTransitions);
+        self::assertSame(1, $resumedSteps[0]->calls, 'completed preflight must not be rerun in the failed transition');
+        self::assertSame(2, $resumedSteps[1]->calls, 'dependencies must be retried in the failed transition');
+        self::assertSame(2, $resumedSteps[2]->calls, 'install must run in both later transitions');
+    }
+
     public function test_global_skips_are_journaled_and_do_not_execute_steps(): void
     {
         $steps = $this->steps();
@@ -212,6 +237,191 @@ final class UpgradeRunnerTest extends TestCase
         $finalDependencyStep = $finalSteps[1] ?? null;
         self::assertIsArray($finalDependencyStep);
         self::assertSame('ok', $finalDependencyStep['status'] ?? null);
+    }
+
+    public function test_failed_step_changed_files_survive_a_resumed_failure_without_cross_step_attribution(): void
+    {
+        $store = new StateStore($this->workingDirectory);
+        $steps = $this->steps();
+        $steps[0] = new SequencedFailureStep('preflight', ['app/Preflight.php']);
+        $steps[1] = new SequencedFailureStep(
+            'dependencies',
+            failureChangedFiles: [['composer.json'], []],
+            failureData: [
+                [
+                    'processes' => [['command' => ['composer', 'update'], 'exitCode' => 3]],
+                    'git' => ['commit' => 'abc1234'],
+                    'findings' => [[
+                        'id' => 'dependency-blocker',
+                        'ruleId' => 'laravelUpgrade.dependencySolver',
+                        'severity' => 'high',
+                        'laravelVersion' => 11,
+                        'message' => 'Dependency solver blocked the proposal.',
+                        'action' => 'Resolve the dependency blocker.',
+                        'guideUrl' => 'https://getcomposer.org/doc/03-cli.md#prohibits',
+                    ]],
+                ],
+                [
+                    'processes' => [['command' => ['composer', 'update'], 'exitCode' => 3, 'output' => 'retry']],
+                ],
+            ],
+        );
+        $report = new UpgradeReportGenerator;
+
+        $initial = (new UpgradeRunner($store, $steps, null, null, $report))->run(new UpgradePlan(10, 11));
+
+        self::assertTrue($initial->isFailure());
+        self::assertSame(3, $initial->exitCode);
+        $initialState = $store->load();
+        self::assertIsArray($initialState);
+        self::assertSame(['app/Preflight.php', 'composer.json'], $initialState['changedFiles'] ?? null);
+        self::assertSame(['composer.json'], $initialState['failedStepChangedFiles'] ?? null);
+
+        $resumed = (new UpgradeRunner($store, $steps, null, null, $report))->run(new UpgradePlan(10, 11));
+
+        self::assertTrue($resumed->isFailure());
+        self::assertSame(3, $resumed->exitCode);
+        $finalState = $store->load();
+        self::assertIsArray($finalState);
+        self::assertSame(['app/Preflight.php', 'composer.json'], $finalState['changedFiles'] ?? null);
+        self::assertSame(['composer.json'], $finalState['failedStepChangedFiles'] ?? null);
+
+        $contents = file_get_contents($this->workingDirectory.'/.laravel-upgrade/report.json');
+        self::assertIsString($contents);
+        $finalReport = json_decode($contents, true);
+        self::assertIsArray($finalReport);
+        $dependencyStep = null;
+        $reportSteps = $finalReport['steps'] ?? [];
+        self::assertIsArray($reportSteps);
+
+        foreach ($reportSteps as $step) {
+            if (is_array($step) && ($step['name'] ?? null) === 'dependencies') {
+                $dependencyStep = $step;
+                break;
+            }
+        }
+
+        self::assertIsArray($dependencyStep);
+        self::assertSame(['composer.json'], $dependencyStep['changedFiles'] ?? null);
+        self::assertNotContains('app/Preflight.php', $dependencyStep['changedFiles'] ?? []);
+        self::assertSame('abc1234', $dependencyStep['commit'] ?? null);
+        $dependencyData = $dependencyStep['data'] ?? [];
+        self::assertIsArray($dependencyData);
+        $processes = $dependencyData['processes'] ?? [];
+        self::assertIsArray($processes);
+        self::assertCount(2, $processes);
+        $findings = $dependencyData['findings'] ?? [];
+        self::assertIsArray($findings);
+        $finding = $findings[0] ?? [];
+        self::assertIsArray($finding);
+        self::assertSame('dependency-blocker', $finding['id'] ?? null);
+    }
+
+    public function test_failed_step_recovery_metadata_survives_a_successful_resume_as_historical_evidence(): void
+    {
+        $store = new StateStore($this->workingDirectory);
+        $steps = $this->steps();
+        $steps[0] = new SequencedFailureStep('preflight', ['app/Preflight.php']);
+        $steps[1] = new SequencedFailureStep(
+            'dependencies',
+            failureChangedFiles: [['composer.json']],
+            failureData: [[
+                'processes' => [['command' => ['composer', 'update'], 'exitCode' => 3]],
+                'git' => ['commit' => 'abc1234'],
+                'findings' => [[
+                    'id' => 'dependency-blocker',
+                    'ruleId' => 'laravelUpgrade.dependencySolver',
+                    'severity' => 'high',
+                    'laravelVersion' => 11,
+                    'message' => 'Dependency solver blocked the proposal.',
+                    'action' => 'Resolve the dependency blocker.',
+                    'guideUrl' => 'https://getcomposer.org/doc/03-cli.md#prohibits',
+                ]],
+            ]],
+            successData: [[], [
+                'processes' => [['command' => ['composer', 'update'], 'exitCode' => 0, 'output' => 'resolved']],
+            ]],
+        );
+        $report = new UpgradeReportGenerator;
+
+        $initial = (new UpgradeRunner($store, $steps, null, null, $report))->run(new UpgradePlan(10, 11));
+        self::assertTrue($initial->isFailure());
+
+        $resumed = (new UpgradeRunner($store, $steps, null, null, $report))->run(new UpgradePlan(10, 11));
+
+        self::assertTrue($resumed->success);
+        self::assertNull($store->load());
+        $contents = file_get_contents($this->workingDirectory.'/.laravel-upgrade/report.json');
+        $markdown = file_get_contents($this->workingDirectory.'/UPGRADE-REPORT.md');
+        self::assertIsString($contents);
+        self::assertIsString($markdown);
+        $finalReport = json_decode($contents, true);
+        self::assertIsArray($finalReport);
+        $reportSteps = $finalReport['steps'] ?? [];
+        self::assertIsArray($reportSteps);
+        $dependencyStep = null;
+
+        foreach ($reportSteps as $step) {
+            if (is_array($step) && ($step['name'] ?? null) === 'dependencies') {
+                $dependencyStep = $step;
+                break;
+            }
+        }
+
+        self::assertIsArray($dependencyStep);
+        self::assertSame('ok', $dependencyStep['status'] ?? null);
+        self::assertSame(['composer.json'], $dependencyStep['changedFiles'] ?? null);
+        self::assertNotContains('app/Preflight.php', $dependencyStep['changedFiles'] ?? []);
+        self::assertSame('abc1234', $dependencyStep['commit'] ?? null);
+        $dependencyData = $dependencyStep['data'] ?? [];
+        self::assertIsArray($dependencyData);
+        $processes = $dependencyData['processes'] ?? [];
+        self::assertIsArray($processes);
+        self::assertCount(2, $processes);
+        self::assertArrayNotHasKey('findings', $dependencyData);
+
+        self::assertSame([], $finalReport['findings'] ?? null);
+        $resolvedFindings = $finalReport['resolvedFindings'] ?? [];
+        self::assertIsArray($resolvedFindings);
+        self::assertCount(1, $resolvedFindings);
+        $resolvedFinding = $resolvedFindings[0] ?? [];
+        self::assertIsArray($resolvedFinding);
+        self::assertSame('dependency-blocker', $resolvedFinding['id'] ?? null);
+        self::assertSame('10->11', $resolvedFinding['resolvedTransition'] ?? null);
+        self::assertSame('dependencies', $resolvedFinding['resolvedStep'] ?? null);
+        self::assertStringContainsString('None identified.', $markdown);
+        self::assertStringNotContainsString('Dependency solver blocked the proposal.', $markdown);
+
+        file_put_contents(
+            $this->workingDirectory.'/.laravel-upgrade/findings.jsonl',
+            json_encode([
+                'id' => 'dependency-blocker',
+                'ruleId' => 'laravelUpgrade.dependencySolver',
+                'severity' => 'high',
+                'laravelVersion' => 11,
+                'message' => 'Dependency solver blocked the proposal.',
+                'action' => 'Resolve the dependency blocker.',
+                'guideUrl' => 'https://getcomposer.org/doc/03-cli.md#prohibits',
+            ], JSON_THROW_ON_ERROR)."\n",
+        );
+        $report->generate(new UpgradeContext(
+            $this->workingDirectory,
+            new UpgradePlan(10, 11),
+            $report->runIdFor($this->workingDirectory, 'run-1'),
+        ));
+
+        $contents = file_get_contents($this->workingDirectory.'/.laravel-upgrade/report.json');
+        $markdown = file_get_contents($this->workingDirectory.'/UPGRADE-REPORT.md');
+        self::assertIsString($contents);
+        self::assertIsString($markdown);
+        $reloadedReport = json_decode($contents, true);
+        self::assertIsArray($reloadedReport);
+        self::assertSame([], $reloadedReport['findings'] ?? null);
+        $reloadedResolvedFindings = $reloadedReport['resolvedFindings'] ?? [];
+        self::assertIsArray($reloadedResolvedFindings);
+        self::assertCount(1, $reloadedResolvedFindings);
+        self::assertStringContainsString('None identified.', $markdown);
+        self::assertStringNotContainsString('Dependency solver blocked the proposal.', $markdown);
     }
 
     public function test_report_update_failure_does_not_hide_step_failure_or_exit_code(): void
@@ -420,6 +630,56 @@ final class RecordingStep implements StepInterface
         return StepResult::successful(
             message: $this->stepName.' completed',
             changedFiles: $this->changedFiles,
+        );
+    }
+}
+
+/** @internal */
+final class SequencedFailureStep implements StepInterface
+{
+    public int $calls = 0;
+
+    /**
+     * @param  list<string>  $successfulChangedFiles
+     * @param  list<list<string>>  $failureChangedFiles
+     * @param  list<array<string, mixed>>  $failureData
+     * @param  list<array<string, mixed>>  $successData
+     */
+    public function __construct(
+        private readonly string $stepName,
+        private readonly array $successfulChangedFiles = [],
+        private readonly array $failureChangedFiles = [],
+        private readonly array $failureData = [],
+        private readonly array $successData = [],
+    ) {}
+
+    public function name(): string
+    {
+        return $this->stepName;
+    }
+
+    public function execute(UpgradeContext $context): StepResult
+    {
+        $this->calls++;
+
+        if ($this->stepName === 'preflight') {
+            return StepResult::successful(changedFiles: $this->successfulChangedFiles);
+        }
+
+        $index = $this->calls - 1;
+
+        if (! array_key_exists($index, $this->failureChangedFiles)) {
+            return StepResult::successful(
+                changedFiles: $this->successfulChangedFiles,
+                data: $this->successData[$index] ?? [],
+            );
+        }
+
+        return StepResult::failed(
+            message: $this->stepName.' failed',
+            changedFiles: $this->failureChangedFiles[$index] ?? [],
+            data: $this->failureData[$index] ?? [],
+            exitCode: 3,
         );
     }
 }

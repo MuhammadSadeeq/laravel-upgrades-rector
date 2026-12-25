@@ -1526,11 +1526,12 @@ final class ModernStructureMigrator
             return $source;
         }
 
-        $formatted = str_replace("\n", "\n        ", trim($body));
-        $prefix = rtrim(substr($source, 0, $closing));
+        $formatted = $this->indentGenerated($body, '        ');
+        $prefix = preg_replace('/[ \t]+\z/', '', substr($source, 0, $closing)) ?? substr($source, 0, $closing);
+        $separator = str_ends_with($prefix, "\n") ? '' : "\n";
         $suffix = substr($source, $closing);
 
-        return $prefix."\n        ".$formatted."\n    ".$suffix;
+        return $prefix.$separator.$formatted."\n    ".$suffix;
     }
 
     /** @param MigrationResult $result */
@@ -2086,6 +2087,14 @@ final class ModernStructureMigrator
                 return $source;
             }
 
+            $lineStart = strrpos(substr($source, 0, $start), "\n");
+            $lineStart = $lineStart === false ? 0 : $lineStart + 1;
+            $linePrefix = substr($source, $lineStart, $start - $lineStart);
+
+            if ($linePrefix !== '' && trim($linePrefix) === '') {
+                $start = $lineStart;
+            }
+
             while ($end < strlen($source) && ctype_space($source[$end])) {
                 $end++;
             }
@@ -2497,7 +2506,10 @@ final class ModernStructureMigrator
                 return $source;
             }
 
-            return substr($source, 0, $classEnd)."\n    public function ".$method."(): void\n    {\n        ".str_replace("\n", "\n        ", $statement)."\n    }\n".substr($source, $classEnd);
+            $prefix = preg_replace('/[ \t]+\z/', '', substr($source, 0, $classEnd)) ?? substr($source, 0, $classEnd);
+            $separator = str_ends_with($prefix, "\n") ? '' : "\n";
+
+            return $prefix.$separator.'    public function '.$method."(): void\n    {\n".$this->indentGenerated($statement, '        ')."\n    }\n".substr($source, $classEnd);
         }
 
         $open = strpos($source, '{', $offset);
@@ -2507,7 +2519,18 @@ final class ModernStructureMigrator
             return $source;
         }
 
-        return substr($source, 0, $close)."\n        ".str_replace("\n", "\n        ", $statement)."\n    ".substr($source, $close);
+        $prefix = preg_replace('/[ \t]+\z/', '', substr($source, 0, $close)) ?? substr($source, 0, $close);
+        $separator = str_ends_with($prefix, "\n") ? '' : "\n";
+
+        return $prefix.$separator.$this->indentGenerated($statement, '        ')."\n    ".substr($source, $close);
+    }
+
+    private function indentGenerated(string $contents, string $indent): string
+    {
+        return implode("\n", array_map(
+            static fn (string $line): string => $line === '' ? '' : $indent.$line,
+            explode("\n", $contents),
+        ));
     }
 
     private function matchingBrace(string $source, int $open): int|false

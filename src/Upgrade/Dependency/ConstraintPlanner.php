@@ -6,6 +6,7 @@ namespace MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency;
 
 use Composer\Semver\Intervals;
 use Composer\Semver\VersionParser;
+use InvalidArgumentException;
 use MuhammadSadeeq\LaravelUpgradesRector\Support\Compat\CompatFileLoader;
 
 /**
@@ -16,29 +17,49 @@ use MuhammadSadeeq\LaravelUpgradesRector\Support\Compat\CompatFileLoader;
  * Semantics:
  * - regular packages are kept when their constraint intersects with
  *   ">= matrix-minimum" (i.e. some installable version supports the target);
- *   anything else is bumped to `^<minimum>`;
+ *   anything else is bumped to `^<minimum>`, or widened with the existing
+ *   branches when the effective policy is `widen`;
  * - the `php` platform requirement additionally must not admit ANY version
  *   below the required floor (e.g. `^8.1` becomes `^8.2` even though `^8.1`
  *   admits 8.2), matching the upgrade guides;
- * - removals happen only when nothing else locked requires the package.
+ * - removals happen only when nothing else locked requires the package and the
+ *   application's own code does not use it.
  */
 final class ConstraintPlanner
 {
     private const PLATFORM_PACKAGE = 'php';
 
+    /**
+     * Namespaces whose use by the application keeps a removable package.
+     *
+     * @var array<string, string>
+     */
+    private const PACKAGE_NAMESPACES = [
+        'doctrine/dbal' => 'Doctrine\\DBAL\\',
+        'spatie/once' => 'Spatie\\Once\\',
+    ];
+
     public function __construct(
         private readonly CompatibilityMatrix $matrix,
         private readonly string $removalsJsonPath,
+        private readonly ApplicationUsageFinder $usageFinder = new ApplicationUsageFinder,
     ) {}
 
     /**
      * @param  array<string, mixed>  $manifest  decoded composer.json
      * @param  array<string, array<string, mixed>>  $lockedPackages  decoded composer.lock entries keyed by name
+     * @param  string|null  $projectDirectory  scanned for application code that uses a removable package
      * @return list<DependencyDecision>
      */
-    public function planAll(int $targetMajor, array $manifest, array $lockedPackages): array
-    {
-        $decisions = $this->planRemovals($targetMajor, $manifest, $lockedPackages);
+    public function planAll(
+        int $targetMajor,
+        array $manifest,
+        array $lockedPackages,
+        ?string $constraintPolicy = null,
+        ?string $projectDirectory = null,
+    ): array {
+        $constraintPolicy = $this->effectiveConstraintPolicy($manifest, $constraintPolicy);
+        $decisions = $this->planRemovals($targetMajor, $manifest, $lockedPackages, $projectDirectory);
 
         $handledByRemovalPolicy = [];
 
@@ -48,8 +69,44 @@ final class ConstraintPlanner
 
         return array_merge(
             $decisions,
-            $this->plan($targetMajor, $manifest, $handledByRemovalPolicy, $lockedPackages)
+            $this->plan($targetMajor, $manifest, $handledByRemovalPolicy, $lockedPackages, $constraintPolicy)
         );
+    }
+
+    /**
+     * Resolve the policy used for a manifest. D1 requires library packages to
+     * remain installable for both their previous and target Laravel majors;
+     * an explicit CLI policy still overrides that default.
+     *
+     * @param  array<string, mixed>  $manifest
+     */
+    public function effectiveConstraintPolicy(array $manifest, ?string $constraintPolicy = null): string
+    {
+        if ($constraintPolicy === null || trim($constraintPolicy) === '') {
+            $type = $manifest['type'] ?? null;
+            $isLibrary = $type === null || (is_string($type) && trim($type) === '') || $type === 'library';
+
+            return $isLibrary ? 'widen' : 'replace';
+        }
+
+        $constraintPolicy = trim($constraintPolicy);
+
+        if (! in_array($constraintPolicy, ['replace', 'widen'], true)) {
+            throw new InvalidArgumentException('Constraint policy must be either replace or widen.');
+        }
+
+        return $constraintPolicy;
+    }
+
+    /**
+     * Return the compatibility floor used for a package in a target major.
+     *
+     * Dependency recovery uses this for Composer's platform diagnostics so
+     * the reported `why-not php` query is tied to the same matrix as planning.
+     */
+    public function minimumVersionFor(string $package, int $targetMajor): ?string
+    {
+        return $this->matrix->minimumVersionFor($package, $targetMajor);
     }
 
     /**
@@ -58,8 +115,14 @@ final class ConstraintPlanner
      * @param  array<string, array<string, mixed>>  $lockedPackages
      * @return list<DependencyDecision>
      */
-    public function plan(int $targetMajor, array $manifest, array $skipPackages = [], array $lockedPackages = []): array
-    {
+    public function plan(
+        int $targetMajor,
+        array $manifest,
+        array $skipPackages = [],
+        array $lockedPackages = [],
+        ?string $constraintPolicy = null,
+    ): array {
+        $constraintPolicy = $this->effectiveConstraintPolicy($manifest, $constraintPolicy);
         $decisions = [];
 
         foreach (['require', 'require-dev'] as $section) {
@@ -85,6 +148,7 @@ final class ConstraintPlanner
                     $section,
                     $constraint,
                     $lockedPackages,
+                    $constraintPolicy,
                 );
             }
         }
@@ -100,6 +164,7 @@ final class ConstraintPlanner
         string $section,
         string $currentConstraint,
         array $lockedPackages,
+        string $constraintPolicy,
     ): DependencyDecision {
         $installed = $this->installedVersion($package, $lockedPackages);
         $installedSource = $this->installedSource($package, $lockedPackages);
@@ -119,6 +184,19 @@ final class ConstraintPlanner
             );
         }
 
+        if (! $this->isValidConstraint($currentConstraint)) {
+            return new DependencyDecision(
+                $package,
+                $section,
+                $currentConstraint,
+                null,
+                DependencyDecision::ACTION_UNKNOWN,
+                sprintf('malformed Composer constraint "%s" — verify manually', $currentConstraint),
+                $installed,
+                $installedSource,
+            );
+        }
+
         if ($this->isCompatible($package, $minimum, $currentConstraint)) {
             return new DependencyDecision(
                 $package,
@@ -132,27 +210,114 @@ final class ConstraintPlanner
             );
         }
 
+        $proposed = $this->proposedConstraint(
+            $package,
+            $minimum,
+            $currentConstraint,
+            $constraintPolicy,
+        );
+
         return new DependencyDecision(
             $package,
             $section,
             $currentConstraint,
-            '^'.$minimum,
+            $proposed,
             DependencyDecision::ACTION_BUMP,
-            sprintf('requires %s for Laravel %d', $minimum, $targetMajor),
+            $constraintPolicy === 'widen' && $package !== self::PLATFORM_PACKAGE
+                ? sprintf('widened with %s for Laravel %d', $proposed, $targetMajor)
+                : sprintf('requires %s for Laravel %d', $minimum, $targetMajor),
             $installed,
             $installedSource,
         );
     }
 
+    private function proposedConstraint(
+        string $package,
+        string $minimum,
+        string $currentConstraint,
+        string $constraintPolicy,
+    ): string {
+        $targetConstraint = '^'.$minimum;
+
+        if ($constraintPolicy !== 'widen' || $package === self::PLATFORM_PACKAGE) {
+            return $targetConstraint;
+        }
+
+        return $this->widenConstraint($currentConstraint, $targetConstraint);
+    }
+
+    private function widenConstraint(string $currentConstraint, string $targetConstraint): string
+    {
+        $rawBranches = preg_split('/\s*\|\|?\s*/', trim($currentConstraint)) ?: [];
+        $branches = [];
+
+        foreach ($rawBranches as $rawBranch) {
+            $branch = trim($rawBranch);
+
+            if ($branch === '') {
+                continue;
+            }
+
+            foreach ($branches as $existingBranch) {
+                if ($this->constraintsEquivalent($existingBranch, $branch)) {
+                    continue 2;
+                }
+            }
+
+            $branches[] = $branch;
+        }
+
+        foreach ($branches as $branch) {
+            if ($this->constraintsEquivalent($branch, $targetConstraint)) {
+                return implode(' || ', $branches);
+            }
+        }
+
+        $branches[] = $targetConstraint;
+
+        return implode(' || ', $branches);
+    }
+
+    private function constraintsEquivalent(string $left, string $right): bool
+    {
+        $parser = new VersionParser;
+
+        try {
+            $leftIntervals = $parser->parseConstraints($left);
+            $rightIntervals = $parser->parseConstraints($right);
+
+            return Intervals::isSubsetOf($leftIntervals, $rightIntervals)
+                && Intervals::isSubsetOf($rightIntervals, $leftIntervals);
+        } catch (\UnexpectedValueException) {
+            return preg_replace('/\s+/', ' ', trim($left)) === preg_replace('/\s+/', ' ', trim($right));
+        }
+    }
+
+    private function isValidConstraint(string $constraint): bool
+    {
+        try {
+            (new VersionParser)->parseConstraints($constraint);
+
+            return true;
+        } catch (\UnexpectedValueException) {
+            return false;
+        }
+    }
+
     /**
-     * Removals are only safe when no other locked package requires the package.
+     * Removals are only safe when no other locked package requires the package
+     * and the application does not use it itself.
      *
      * @param  array<string, mixed>  $manifest
      * @param  array<string, array<string, mixed>>  $lockedPackages
      * @return list<DependencyDecision>
      */
-    public function planRemovals(int $targetMajor, array $manifest, array $lockedPackages): array
-    {
+    public function planRemovals(
+        int $targetMajor,
+        array $manifest,
+        array $lockedPackages,
+        ?string $projectDirectory = null,
+    ): array {
         $decisions = [];
         $removals = $this->removalsFor($targetMajor);
 
@@ -163,16 +328,16 @@ final class ConstraintPlanner
                 continue;
             }
 
-            $requiredBy = $this->lockedRequirers($package, $lockedPackages);
+            $keepReason = $this->keepReason($package, $lockedPackages, $projectDirectory);
 
-            if ($requiredBy !== []) {
+            if ($keepReason !== null) {
                 $decisions[] = new DependencyDecision(
                     $package,
                     $section,
                     $this->currentConstraint($manifest, $package),
                     null,
                     DependencyDecision::ACTION_KEEP,
-                    'kept — still required by '.implode(', ', $requiredBy),
+                    $keepReason,
                     $this->installedVersion($package, $lockedPackages),
                     $this->installedSource($package, $lockedPackages),
                 );
@@ -193,6 +358,26 @@ final class ConstraintPlanner
         }
 
         return $decisions;
+    }
+
+    /** @param  array<string, array<string, mixed>>  $lockedPackages */
+    private function keepReason(string $package, array $lockedPackages, ?string $projectDirectory): ?string
+    {
+        $requiredBy = $this->lockedRequirers($package, $lockedPackages);
+
+        if ($requiredBy !== []) {
+            return 'kept — still required by '.implode(', ', $requiredBy);
+        }
+
+        $namespace = self::PACKAGE_NAMESPACES[$package] ?? null;
+
+        if ($namespace === null || $projectDirectory === null) {
+            return null;
+        }
+
+        $files = $this->usageFinder->filesUsing($projectDirectory, $namespace);
+
+        return $files === [] ? null : 'kept — used by the application in '.implode(', ', $files);
     }
 
     private function isCompatible(string $package, string $minimum, string $currentConstraint): bool

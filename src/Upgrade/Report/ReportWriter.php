@@ -52,7 +52,20 @@ final class ReportWriter
         $medium = $this->findingsBySeverity($findings, Finding::SEVERITY_MEDIUM);
         $low = $this->findingsBySeverity($findings, Finding::SEVERITY_LOW);
         $info = $this->findingsBySeverity($findings, Finding::SEVERITY_INFO);
+        $manualHigh = array_values(array_filter(
+            $findings,
+            static fn (array $finding): bool => ($finding['autoFixed'] ?? false) !== true
+                && ($finding['severity'] ?? null) === Finding::SEVERITY_HIGH,
+        ));
+        $manualRequired = array_values(array_filter(
+            $findings,
+            static fn (array $finding): bool => ($finding['autoFixed'] ?? false) !== true
+                && ($finding['requiresAction'] ?? false) === true
+                && ($finding['severity'] ?? null) !== Finding::SEVERITY_HIGH,
+        ));
+        $manual = array_merge($manualHigh, $manualRequired);
         $steps = $this->arrayValue($report, 'steps');
+        $acknowledgedReviews = $this->acknowledgedReviews($steps);
         $lastStep = $steps[count($steps) - 1] ?? null;
         $lastStepName = is_array($lastStep) && is_string($lastStep['name'] ?? null)
             ? $lastStep['name']
@@ -75,11 +88,26 @@ final class ReportWriter
 
         $markdown .= "## Manual actions\n\n";
 
-        if ($high === []) {
+        if ($manual === []) {
             $markdown .= "None identified.\n\n";
         } else {
-            foreach ($high as $finding) {
+            foreach ($manual as $finding) {
                 $markdown .= $this->findingLine($finding, true);
+            }
+
+            $markdown .= "\n";
+        }
+
+        if ($acknowledgedReviews !== []) {
+            $markdown .= "## Strict review acknowledgements\n\n";
+
+            foreach ($acknowledgedReviews as $review) {
+                $markdown .= sprintf(
+                    '- **%s** (%s) — review acknowledged; not automatically fixed. Token: `%s`',
+                    $this->location($review),
+                    $this->code(is_string($review['ruleId'] ?? null) ? $review['ruleId'] : 'finding'),
+                    $this->code(is_string($review['token'] ?? null) ? $review['token'] : 'unknown'),
+                )."\n";
             }
 
             $markdown .= "\n";
@@ -365,6 +393,51 @@ final class ReportWriter
         }
 
         return $findings;
+    }
+
+    /**
+     * @param  array<mixed>  $steps
+     * @return list<array<string, mixed>>
+     */
+    private function acknowledgedReviews(array $steps): array
+    {
+        $reviews = [];
+        $seen = [];
+
+        foreach ($steps as $step) {
+            if (! is_array($step) || ! is_array($step['data'] ?? null)) {
+                continue;
+            }
+
+            $policy = $step['data']['strictPolicy'] ?? null;
+
+            if (! is_array($policy) || ($policy['status'] ?? null) !== 'acknowledged' || ! is_array($policy['acknowledgedFindings'] ?? null)) {
+                continue;
+            }
+
+            foreach ($policy['acknowledgedFindings'] as $finding) {
+                if (! is_array($finding)) {
+                    continue;
+                }
+
+                $record = [];
+
+                foreach ($finding as $key => $value) {
+                    if (is_string($key)) {
+                        $record[$key] = $value;
+                    }
+                }
+
+                if (! is_string($record['token'] ?? null) || isset($seen[$record['token']])) {
+                    continue;
+                }
+
+                $seen[$record['token']] = true;
+                $reviews[] = $record;
+            }
+        }
+
+        return $reviews;
     }
 
     /** @param list<array<string, mixed>> $findings

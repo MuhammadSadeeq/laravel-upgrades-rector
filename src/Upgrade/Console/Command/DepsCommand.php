@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\Command;
 
 use MuhammadSadeeq\LaravelUpgradesRector\Support\Compat\CompatFileNotFoundException;
+use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Console\ProjectVersionDetector;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\CompatibilityMatrix;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\ComposerCli;
 use MuhammadSadeeq\LaravelUpgradesRector\Upgrade\Dependency\ConstraintPlanner;
@@ -20,6 +21,7 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Symfony\Component\Process\Exception\ProcessFailedException;
+use Symfony\Component\Process\Exception\ProcessTimedOutException;
 
 /**
  * Computes and applies the dependency changes required to move a project to
@@ -28,23 +30,18 @@ use Symfony\Component\Process\Exception\ProcessFailedException;
  */
 final class DepsCommand extends Command
 {
-    /**
-     * @var string|null
-     */
-    protected static $defaultName = 'deps';
-
-    /**
-     * @var string|null
-     */
-    protected static $defaultDescription = 'Compute (or apply) composer.json dependency changes for a Laravel major upgrade';
-
-    public function __construct(?SupportPolicy $supportPolicy = null)
-    {
+    public function __construct(
+        ?SupportPolicy $supportPolicy = null,
+        ?ProjectVersionDetector $versionDetector = null,
+    ) {
         parent::__construct();
         $this->supportPolicy = $supportPolicy ?? SupportPolicy::default();
+        $this->versionDetector = $versionDetector ?? new ProjectVersionDetector;
     }
 
     private readonly SupportPolicy $supportPolicy;
+
+    private readonly ProjectVersionDetector $versionDetector;
 
     protected function configure(): void
     {
@@ -54,6 +51,8 @@ final class DepsCommand extends Command
             ->addArgument('target-major', InputArgument::REQUIRED, 'Target Laravel major version (e.g. 11)')
             ->addOption('dry-run', null, InputOption::VALUE_NONE,
                 'Print the planned commands without touching anything')
+            ->addOption('constraint-policy', null, InputOption::VALUE_REQUIRED,
+                'Dependency constraint policy (replace or widen; libraries default to widen)')
             ->addOption('working-dir', 'd', InputOption::VALUE_REQUIRED, 'Project directory', '.')
             ->setHelp(
                 <<<'HELP'
@@ -78,6 +77,13 @@ HELP
             : '.';
 
         $dryRun = (bool) $input->getOption('dry-run');
+        $constraintPolicy = $this->constraintPolicyOption($input);
+
+        if ($constraintPolicy !== null && ! in_array($constraintPolicy, ['replace', 'widen'], true)) {
+            $style->error('Constraint policy must be either replace or widen.');
+
+            return Command::FAILURE;
+        }
 
         $targetArgument = $input->getArgument('target-major');
         $targetArgumentString = is_scalar($targetArgument) ? (string) $targetArgument : '';
@@ -94,13 +100,34 @@ HELP
             return Command::FAILURE;
         }
 
+        $detected = $this->versionDetector->detect($workingDirectory);
+
+        if ($detected->major !== null && $detected->major === $targetMajor) {
+            $style->error(sprintf(
+                'Already on Laravel %d; deps requires an adjacent upgrade transition.',
+                $targetMajor,
+            ));
+
+            return Command::FAILURE;
+        }
+
+        if ($detected->major !== null && $targetMajor !== $detected->major + 1) {
+            $style->error(sprintf(
+                'Engine commands run one major at a time; detected Laravel %d, requested Laravel %d.',
+                $detected->major,
+                $targetMajor,
+            ));
+
+            return Command::FAILURE;
+        }
+
         try {
-            return $this->runDeps($style, $workingDirectory, $targetMajor, $dryRun);
+            return $this->runDeps($style, $workingDirectory, $targetMajor, $dryRun, $constraintPolicy);
         } catch (CompatFileNotFoundException $exception) {
             $style->error($exception->getMessage());
 
             return Command::FAILURE;
-        } catch (ProcessFailedException $exception) {
+        } catch (ProcessFailedException|ProcessTimedOutException $exception) {
             // A require/remove step failed mid-apply: the manifest may already
             // be partially edited. Report the captured output instead of a raw
             // stack trace so the user can fix and re-run.
@@ -119,8 +146,13 @@ HELP
         }
     }
 
-    private function runDeps(SymfonyStyle $style, string $workingDirectory, int $targetMajor, bool $dryRun): int
-    {
+    private function runDeps(
+        SymfonyStyle $style,
+        string $workingDirectory,
+        int $targetMajor,
+        bool $dryRun,
+        ?string $constraintPolicy,
+    ): int {
         $reader = new ManifestReader;
         $manifest = $reader->readComposerJson($workingDirectory);
         $lockedPackages = $reader->readLockedPackages($workingDirectory);
@@ -134,7 +166,7 @@ HELP
         );
 
         /** @var list<DependencyDecision> $decisions */
-        $decisions = $planner->planAll($targetMajor, $manifest, $lockedPackages);
+        $decisions = $planner->planAll($targetMajor, $manifest, $lockedPackages, $constraintPolicy, $workingDirectory);
         $guideAnalysis = (new PackageGuideAnalyzer(new PackageGuideCatalog(
             dirname(__DIR__, 4).'/resources/compat/package-guides.json',
         )))->analyze($decisions, $targetMajor, $workingDirectory);
@@ -178,9 +210,9 @@ HELP
         $validation = $composerCli->validate();
 
         if ($validation->isSuccessful()) {
-            $style->success('composer validate --strict passed.');
+            $style->success('composer validate passed.');
         } else {
-            $style->error("composer validate --strict failed:\n".$this->indent($validation->output));
+            $style->error("composer validate failed:\n".$this->indent($validation->output));
         }
 
         $solverResult = $composerCli->updateDryRun();
@@ -341,6 +373,13 @@ HELP
         $major = (int) $argument;
 
         return $this->supportPolicy->isSupportedTarget($major) ? $major : null;
+    }
+
+    private function constraintPolicyOption(InputInterface $input): ?string
+    {
+        $value = $input->getOption('constraint-policy');
+
+        return is_string($value) && trim($value) !== '' ? trim($value) : null;
     }
 
     private function indent(string $text): string
