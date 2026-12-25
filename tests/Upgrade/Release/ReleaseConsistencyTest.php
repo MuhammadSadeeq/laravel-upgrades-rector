@@ -14,11 +14,36 @@ use Symfony\Component\Process\Process;
 
 final class ReleaseConsistencyTest extends TestCase
 {
+    private const TAG_VARIABLES = ['GITHUB_REF', 'CI_COMMIT_TAG'];
+
     private string $root;
 
+    /** @var array<string, string> */
+    private array $tagEnvironment = [];
+
+    /**
+     * A tag build names the real release tag in its environment, which the
+     * validator would then expect in the fixture repositories as well.
+     */
     protected function setUp(): void
     {
         $this->root = dirname(__DIR__, 3);
+
+        foreach (self::TAG_VARIABLES as $name) {
+            $value = getenv($name);
+
+            if (is_string($value)) {
+                $this->tagEnvironment[$name] = $value;
+                putenv($name);
+            }
+        }
+    }
+
+    protected function tearDown(): void
+    {
+        foreach ($this->tagEnvironment as $name => $value) {
+            putenv($name.'='.$value);
+        }
     }
 
     public function test_cli_and_report_surfaces_use_the_canonical_package_version(): void
@@ -304,6 +329,7 @@ MARKDOWN);
         return new Process(
             array_merge([PHP_BINARY, $this->root.'/bin/check-release'], $arguments),
             $this->root,
+            array_fill_keys(self::TAG_VARIABLES, false),
         );
     }
 
